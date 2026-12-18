@@ -19,10 +19,7 @@ import {
 } from "./printcenter-relations";
 
 type DocumentType =
-  | "Anfrage"
-  | "Angebot"
-  | "Bestellung"
-  | "Auftragsbestätigung";
+  "Anfrage" | "Angebot" | "Bestellung" | "Auftragsbestätigung";
 type View =
   | "Übersicht"
   | "Kunden"
@@ -223,6 +220,7 @@ type BackendUser = {
   active: boolean;
 };
 type PersistedState = {
+  revision?: string;
   initialized: boolean;
   customers: Customer[];
   suppliers: Supplier[];
@@ -296,8 +294,14 @@ const formatMoney = (value: number) => {
   return `CHF ${integer.replace(/\B(?=(\d{3})+(?!\d))/g, "’")}.${decimals}`;
 };
 const formatUnitMoney = (value: number) => `CHF ${value.toFixed(4)}`;
-const backendSessionStorageKey = "printcenter:backend-session:v1";
-const customerSessionStorageKey = "printcenter:customer-session:v1";
+const omitPdf = (key: string, value: unknown) =>
+  key === "pdfUrl" ? undefined : value;
+function apiScope() {
+  const path = window.location.pathname;
+  if (path.startsWith("/backend")) return "backend";
+  if (path.startsWith("/supplier-offer/")) return "supplier";
+  return sessionStorage.getItem("pc-preview") === "1" ? "preview" : "customer";
+}
 const supplierTotalForOption = (option: OfferOption) =>
   option.supplierTotal ?? option.quantity * option.unitPrice;
 const customerTotalForOption = (option: OfferOption, markupPercent: number) =>
@@ -324,7 +328,9 @@ const articleNameFromDesignations = (
 ) => [designation1.trim(), designation2.trim()].filter(Boolean).join(" · ");
 const normalizeArticle = (article: Article): Article => {
   const legacyParts = String(article.name || "").split(" · ");
-  const designation1 = String(article.designation1 || legacyParts[0] || "").trim();
+  const designation1 = String(
+    article.designation1 || legacyParts[0] || "",
+  ).trim();
   const designation2 = String(
     article.designation2 || legacyParts.slice(1).join(" · ") || "",
   ).trim();
@@ -344,8 +350,12 @@ const stockSignalFor = (article: Article): StockSignal =>
       : "grün";
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Printcenter": apiScope(),
+      ...init?.headers,
+    },
   });
   const payload = (await response.json()) as T & { error?: string };
   if (!response.ok)
@@ -358,7 +368,11 @@ const storedFileUrls = new Map<string, string>();
 async function uploadStoredFile(file: File) {
   const body = new FormData();
   body.append("file", file);
-  const response = await fetch("/api/files", { method: "POST", body });
+  const response = await fetch("/api/files", {
+    method: "POST",
+    body,
+    headers: { "X-Printcenter": apiScope() },
+  });
   const payload = (await response.json()) as {
     name?: string;
     url?: string;
@@ -589,12 +603,7 @@ const mergeDocumentGzdsIntoArticles = (
     if (document.items?.length) {
       document.items.forEach((item) => {
         attach(item.articleId, item.printFile, item.printFileUrl, addedAt);
-        attach(
-          item.articleId,
-          item.supplierGzd,
-          item.supplierGzdUrl,
-          addedAt,
-        );
+        attach(item.articleId, item.supplierGzd, item.supplierGzdUrl, addedAt);
       });
       return;
     }
@@ -650,287 +659,11 @@ const workflowForDocument = (
   };
 };
 
-const initialCustomers: Customer[] = [
-  {
-    id: 1,
-    number: "K-10024",
-    name: "Studio Nord GmbH",
-    contactSalutation: "Frau",
-    contactFirstName: "Mara",
-    contactLastName: "Vogt",
-    email: "hello@studionord.ch",
-    phone: "+41 44 211 08 60",
-    street: "Nordstrasse 24",
-    postalCode: "8006",
-    city: "Zürich",
-    country: "Schweiz",
-    markup: 12,
-    status: "Aktiv",
-    turnover: 18420,
-    employees: [
-      {
-        id: 11,
-        name: "Mara Vogt",
-        salutation: "Frau",
-        firstName: "Mara",
-        lastName: "Vogt",
-        email: "mara.vogt@studionord.ch",
-        phone: "+41 79 610 22 14",
-        login: "mara.vogt@studionord.ch",
-        mailToMain: true,
-      },
-      {
-        id: 12,
-        name: "Jonas Lenz",
-        salutation: "Herr",
-        firstName: "Jonas",
-        lastName: "Lenz",
-        email: "jonas.lenz@studionord.ch",
-        phone: "+41 79 820 09 11",
-        login: "jonas.lenz@studionord.ch",
-        mailToMain: false,
-      },
-    ],
-  },
-  {
-    id: 2,
-    number: "K-10031",
-    name: "Café Cobalt",
-    contactSalutation: "Frau",
-    contactFirstName: "Lina",
-    contactLastName: "Ziegler",
-    email: "hallo@cafecobalt.ch",
-    phone: "+41 44 330 41 10",
-    street: "Cobaltweg 8",
-    postalCode: "8005",
-    city: "Zürich",
-    country: "Schweiz",
-    markup: 18,
-    status: "Aktiv",
-    turnover: 7860,
-    employees: [
-      {
-        id: 21,
-        name: "Lina Ziegler",
-        salutation: "Frau",
-        firstName: "Lina",
-        lastName: "Ziegler",
-        email: "lina@cafecobalt.ch",
-        phone: "+41 78 920 05 16",
-        login: "lina@cafecobalt.ch",
-        mailToMain: true,
-      },
-      {
-        id: 22,
-        name: "Noel Marti",
-        salutation: "Divers",
-        firstName: "Noel",
-        lastName: "Marti",
-        email: "noel@cafecobalt.ch",
-        phone: "+41 76 880 14 70",
-        login: "noel@cafecobalt.ch",
-        mailToMain: false,
-      },
-    ],
-  },
-  {
-    id: 3,
-    number: "K-10037",
-    name: "Atelier Riedel",
-    contactSalutation: "Herr",
-    contactFirstName: "Nils",
-    contactLastName: "Riedel",
-    email: "mail@atelier-riedel.ch",
-    phone: "+41 61 690 18 08",
-    street: "Werkhofstrasse 17",
-    postalCode: "4058",
-    city: "Basel",
-    country: "Schweiz",
-    markup: 10,
-    status: "Aktiv",
-    turnover: 4280,
-    employees: [
-      {
-        id: 31,
-        name: "Nils Riedel",
-        salutation: "Herr",
-        firstName: "Nils",
-        lastName: "Riedel",
-        email: "nils@atelier-riedel.ch",
-        phone: "+41 79 777 28 19",
-        login: "nils@atelier-riedel.ch",
-        mailToMain: true,
-      },
-    ],
-  },
-];
-const initialSuppliers: Supplier[] = [
-  {
-    id: 1,
-    number: "L-2011",
-    name: "Papierwerk Süd",
-    group: "Papier",
-    contact: "Julia Keller",
-    email: "jkeller@papierwerk-sued.de",
-    phone: "+49 761 441 63 10",
-  },
-  {
-    id: 2,
-    number: "L-2034",
-    name: "Farbwerk AG",
-    group: "Veredelung",
-    contact: "Andreas Haas",
-    email: "a.haas@farbwerk.ch",
-    phone: "+41 71 811 24 81",
-  },
-  {
-    id: 3,
-    number: "L-2052",
-    name: "Die Buchbinderei",
-    group: "Weiterverarbeitung",
-    contact: "Sarah Winter",
-    email: "s.winter@buchbinderei.ch",
-    phone: "+41 44 770 15 00",
-  },
-];
-const initialArticles: Article[] = [
-  {
-    id: 1,
-    sku: "VIS-COB-350",
-    designation1: "Visitenkarten Cobalt",
-    designation2: "350 g",
-    name: "Visitenkarten Cobalt · 350 g",
-    customerId: 2,
-    supplier: "Papierwerk Süd",
-    stock: 520,
-    minimum: 200,
-    unitPrice: 0.22,
-    stockHistory: [
-      { date: "14.08.2026", change: 520, stock: 520, reason: "Startbestand" },
-    ],
-    templates: [
-      {
-        id: 101,
-        file: "cobalt_visitenkarte.pdf",
-        addedAt: "14.08.2026, 08:32",
-      },
-    ],
-  },
-  {
-    id: 2,
-    sku: "FLY-NRD-A5",
-    designation1: "Flyer Studio Nord",
-    designation2: "A5",
-    name: "Flyer Studio Nord · A5",
-    customerId: 1,
-    supplier: "Farbwerk AG",
-    stock: 80,
-    minimum: 150,
-    unitPrice: 0.48,
-    stockHistory: [
-      { date: "14.08.2026", change: 80, stock: 80, reason: "Startbestand" },
-    ],
-    templates: [
-      { id: 102, file: "studio-nord_a5.pdf", addedAt: "13.08.2026, 16:08" },
-    ],
-  },
-  {
-    id: 3,
-    sku: "BCH-RIE-01",
-    designation1: "Lookbook Riedel",
-    designation2: "48 Seiten",
-    name: "Lookbook Riedel · 48 Seiten",
-    customerId: 3,
-    supplier: "Die Buchbinderei",
-    stock: 34,
-    minimum: 50,
-    unitPrice: 8.9,
-    stockHistory: [
-      { date: "14.08.2026", change: 34, stock: 34, reason: "Startbestand" },
-    ],
-    templates: [],
-  },
-];
-const initialDocuments: DocumentRecord[] = [
-  {
-    id: 1,
-    number: "AB-2026-041",
-    type: "Auftragsbestätigung",
-    customerId: 1,
-    customer: "Studio Nord GmbH",
-    employeeId: 11,
-    employee: "Mara Vogt",
-    projectId: 1001,
-    articleId: 2,
-    article: "Flyer Studio Nord · A5",
-    quantity: 500,
-    unitPrice: 0.48,
-    subtotal: 240,
-    markupPercent: 12,
-    markupAmount: 28.8,
-    total: 268.8,
-    date: "14.08.2026",
-    status: "Bestätigt",
-  },
-  {
-    id: 2,
-    number: "BE-2026-078",
-    type: "Bestellung",
-    customerId: 2,
-    customer: "Café Cobalt",
-    employeeId: 21,
-    employee: "Lina Ziegler",
-    projectId: 1002,
-    articleId: 1,
-    article: "Visitenkarten Cobalt · 350 g",
-    quantity: 1000,
-    unitPrice: 0.22,
-    subtotal: 220,
-    markupPercent: 0,
-    markupAmount: 0,
-    total: 220,
-    date: "13.08.2026",
-    status: "Versendet",
-  },
-  {
-    id: 3,
-    number: "AN-2026-112",
-    type: "Angebot",
-    customerId: 3,
-    customer: "Atelier Riedel",
-    employeeId: 31,
-    employee: "Nils Riedel",
-    projectId: 1003,
-    articleId: 3,
-    article: "Lookbook Riedel · 48 Seiten",
-    quantity: 80,
-    unitPrice: 8.9,
-    subtotal: 712,
-    markupPercent: 10,
-    markupAmount: 71.2,
-    total: 783.2,
-    date: "12.08.2026",
-    status: "Offen",
-  },
-];
-const initialBackendUsers: BackendUser[] = [
-  {
-    id: 1,
-    name: "Robin Lanfranchi",
-    email: "admin@printcenter.local",
-    role: "Admin",
-    password: "printcenter",
-    active: true,
-  },
-  {
-    id: 2,
-    name: "Nora Keller",
-    email: "nora@printcenter.local",
-    role: "Sachbearbeitung",
-    password: "produktion",
-    active: true,
-  },
-];
+const initialCustomers: Customer[] = [];
+const initialSuppliers: Supplier[] = [];
+const initialArticles: Article[] = [];
+const initialDocuments: DocumentRecord[] = [];
+const initialBackendUsers: BackendUser[] = [];
 const initialWorkflowSettings: WorkflowSettings = {
   requestTemplate:
     "Guten Tag {supplier},\n\n{customer} fragt {quantity} Stück {article} an.\nWunsch-Lieferdatum: {deliveryDate}\n\n{note}\n\nBitte Preise und GzD über den sicheren Link eintragen.",
@@ -950,8 +683,9 @@ const initialWorkflowSettings: WorkflowSettings = {
   reorderPointRecipient: "customer",
   employeeLoginSubject: "Ihr Zugang zum Printcenter von {company}",
   employeeLoginTemplate:
-    "Guten Tag {salutation} {lastName},\n\nIhr persönlicher Zugang zum Kundenportal von {company} ist eingerichtet.\n\nPortal: {portalUrl}\nLogin: {email}\nPasswort: {password}\n\nBitte bewahren Sie diese Zugangsdaten sicher auf.\n\nFreundliche Grüsse\nPrintcenter",
-  customerPasswordResetSubject: "Passwort für Ihr Printcenter-Kundenportal zurücksetzen",
+    "Guten Tag {salutation} {lastName},\n\nIhr persönlicher Zugang zum Kundenportal von {company} ist eingerichtet.\n\nPortal: {portalUrl}\nLogin: {email}\nPasswort einrichten: {resetUrl}\n\nBitte bewahren Sie diese Zugangsdaten sicher auf.\n\nFreundliche Grüsse\nPrintcenter",
+  customerPasswordResetSubject:
+    "Passwort für Ihr Printcenter-Kundenportal zurücksetzen",
   customerPasswordResetTemplate:
     "Guten Tag {salutation} {lastName},\n\nüber den folgenden Link können Sie Ihr Passwort für das Kundenportal von {company} neu setzen:\n\n{resetUrl}\n\nDer Link ist {expiresIn} gültig und kann nur einmal verwendet werden. Falls Sie diese Änderung nicht angefordert haben, können Sie diese E-Mail ignorieren.\n\nFreundliche Grüsse\nPrintcenter",
   backendPasswordResetSubject: "Passwort für Printcenter zurücksetzen",
@@ -1009,11 +743,7 @@ export function PrintcenterApp({
   const [view, setView] = useState<View>("Übersicht");
   const [customers, setCustomers] = useState(initialCustomers);
   const [suppliers, setSuppliers] = useState(initialSuppliers);
-  const [groups, setGroups] = useState([
-    "Papier",
-    "Veredelung",
-    "Weiterverarbeitung",
-  ]);
+  const [groups, setGroups] = useState<string[]>([]);
   const [articles, setArticles] = useState(initialArticles);
   const [documents, setDocuments] = useState(initialDocuments);
   const [customerForm, setCustomerForm] = useState<"new" | number | null>(null);
@@ -1028,9 +758,6 @@ export function PrintcenterApp({
     employeeId: number;
     source: "customer" | "backend-preview";
   } | null>(null);
-  const [portalRoute, setPortalRoute] = useState<string | null>(
-    initialRoute === "customer" ? (initialPortalNumber ?? null) : null,
-  );
   const [portalPreviewStatus, setPortalPreviewStatus] = useState<
     "idle" | "pending" | "authorized" | "failed"
   >(initialPortalPreviewToken ? "pending" : "idle");
@@ -1074,123 +801,130 @@ export function PrintcenterApp({
       window.clearInterval(interval);
     };
   }, []);
-  useEffect(() => {
-    let active = true;
-    void apiRequest<PersistedState>("/api/state")
-      .then(async (stored) => {
-        const normalizedStoredArticles = stored.articles.map(normalizeArticle);
-        const hasOriginalDemoDirectory = initialCustomers.every(
-          (demoCustomer) =>
-            stored.customers.some(
-              (customer) => customer.number === demoCustomer.number,
-            ),
-        );
-        const bootstrapArticles = normalizedStoredArticles.length
-          ? normalizedStoredArticles
-          : hasOriginalDemoDirectory
-            ? initialArticles
-            : [];
-        const validBootstrapArticleIds = new Set(
-          bootstrapArticles.map((article) => article.id),
-        );
-        const bootstrapDocuments = stored.documents.length
-          ? stored.documents
-          : hasOriginalDemoDirectory
-            ? initialDocuments.filter(
-                (document) =>
-                  stored.customers.some(
-                    (customer) => customer.id === document.customerId,
-                  ) &&
-                  (!document.articleId ||
-                    validBootstrapArticleIds.has(document.articleId)),
-              )
-            : [];
-        const state = stored.initialized
-          ? {
-              customers: stored.customers,
-              suppliers: stored.suppliers,
-              groups: stored.groups,
-              articles: normalizedStoredArticles,
-              documents: stored.documents,
-              backendUsers: stored.backendUsers,
-              workflowSettings: {
-                ...initialWorkflowSettings,
-                ...(stored.workflowSettings ?? {}),
-              },
-            }
-          : {
-              customers: stored.customers,
-              suppliers: stored.suppliers,
-              groups: stored.groups,
-              articles: bootstrapArticles,
-              documents: bootstrapDocuments,
-              backendUsers: stored.backendUsers.length
-                ? stored.backendUsers
-                : initialBackendUsers,
-              workflowSettings: {
-                ...initialWorkflowSettings,
-                ...(stored.workflowSettings ?? {}),
-              },
-            };
-        const linkedState = {
-          ...state,
-          articles: mergeDocumentGzdsIntoArticles(
-            state.articles,
-            state.documents,
-          ),
-        };
-        if (!stored.initialized)
-          await apiRequest<{ ok: boolean }>("/api/state", {
-            method: "PUT",
-            body: JSON.stringify(linkedState),
-          });
-        if (!active) return;
-        setCustomers(linkedState.customers);
-        setSuppliers(linkedState.suppliers);
-        setGroups(linkedState.groups);
-        setArticles(linkedState.articles);
-        setDocuments(linkedState.documents);
-        setBackendUsers(linkedState.backendUsers);
-        setWorkflowSettings(linkedState.workflowSettings);
-        setDatabaseReady(true);
-      })
-      .catch(() => {
-        if (active)
-          setNotice(
-            "Die dauerhafte Speicherung ist vorübergehend nicht erreichbar; die Vorschaudaten bleiben sichtbar.",
-          );
-      });
-    return () => {
-      active = false;
+  const revision = useRef("0");
+  const lastSaved = useRef("");
+  const started = useRef(false);
+  async function hydrate() {
+    const stored = await apiRequest<
+      PersistedState & {
+        identity: { id: number; customerId: number; scope: string };
+      }
+    >("/api/state");
+    revision.current = stored.revision ?? "0";
+    const { identity, customers, suppliers, groups, documents, backendUsers } =
+      stored;
+    const workflowSettings = {
+      ...initialWorkflowSettings,
+      ...stored.workflowSettings,
     };
+    const articles = mergeDocumentGzdsIntoArticles(
+      stored.articles.map(normalizeArticle),
+      documents,
+    );
+    if (identity.scope === "backend") {
+      const user = backendUsers.find((u) => u.id === identity.id);
+      if (!user) throw new Error("Bitte erneut anmelden.");
+      setBackendSession(user);
+    } else if (identity.scope !== "supplier") {
+      if (
+        initialPortalNumber &&
+        customers[0]?.number.toLowerCase() !== initialPortalNumber.toLowerCase()
+      )
+        throw new Error("Andere Kundennummer");
+      setPortalSession({
+        customerId: identity.customerId,
+        employeeId: identity.id,
+        source: identity.scope === "preview" ? "backend-preview" : "customer",
+      });
+    }
+    lastSaved.current = JSON.stringify(
+      {
+        customers,
+        suppliers,
+        groups,
+        articles,
+        documents,
+        backendUsers,
+        workflowSettings,
+      },
+      omitPdf,
+    );
+    setCustomers(customers);
+    setSuppliers(suppliers);
+    setGroups(groups);
+    setArticles(articles);
+    setDocuments(documents);
+    setBackendUsers(backendUsers);
+    setWorkflowSettings(workflowSettings);
+    setDatabaseReady(true);
+  }
+  useEffect(() => {
+    if (
+      started.current ||
+      initialRoute.endsWith("reset") ||
+      initialPortalPreviewToken ||
+      window.location.hash.includes("portal-preview")
+    )
+      return;
+    started.current = true;
+    const restore = async () => {
+      if (initialSupplierToken)
+        await apiRequest("/api/login", {
+          method: "POST",
+          body: JSON.stringify({ token: initialSupplierToken }),
+        });
+      await hydrate();
+    };
+    void restore().catch(() => setDatabaseReady(true));
   }, []);
   useEffect(() => {
-    if (!databaseReady) return;
+    if (!databaseReady || backendSession?.role !== "Admin") return;
+    const body = JSON.stringify(
+      {
+        customers,
+        suppliers,
+        groups,
+        articles,
+        documents,
+        backendUsers,
+        workflowSettings,
+      },
+      omitPdf,
+    );
+    if (body === lastSaved.current) return;
     const timer = window.setTimeout(() => {
-      const persistedDocuments = documents.map((document) => ({
-        ...document,
-        pdfUrl: undefined,
-      }));
-      void apiRequest<{ ok: boolean }>("/api/state", {
+      void apiRequest("/api/state", {
         method: "PUT",
         body: JSON.stringify({
-          customers,
-          suppliers,
-          groups,
-          articles,
-          documents: persistedDocuments,
-          backendUsers,
-          workflowSettings,
+          ...JSON.parse(body),
+          revision: revision.current,
         }),
-      }).catch(() =>
-        setNotice(
-          "Eine Änderung konnte nicht dauerhaft gespeichert werden. Bitte erneut versuchen.",
-        ),
-      );
+      })
+        .then(() => {
+          const cleaned = backendUsers.map((u) => ({ ...u, password: "" }));
+          lastSaved.current = JSON.stringify(
+            {
+              customers,
+              suppliers,
+              groups,
+              articles,
+              documents,
+              backendUsers: cleaned,
+              workflowSettings,
+            },
+            omitPdf,
+          );
+          if (backendUsers.some((u) => u.password))
+            setBackendUsers((current) =>
+              current === backendUsers ? cleaned : current,
+            );
+        })
+        .catch((error) => window.alert(error.message));
     }, 450);
     return () => window.clearTimeout(timer);
   }, [
     databaseReady,
+    backendSession,
     customers,
     suppliers,
     groups,
@@ -1199,91 +933,13 @@ export function PrintcenterApp({
     backendUsers,
     workflowSettings,
   ]);
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (!databaseReady) return;
-    try {
-      if (initialRoute === "backend" && !backendSession) {
-        const storedBackend = window.localStorage.getItem(
-          backendSessionStorageKey,
-        );
-        if (storedBackend) {
-          const { userId } = JSON.parse(storedBackend) as { userId?: number };
-          const account = backendUsers.find(
-            (user) => user.id === userId && user.active,
-          );
-          if (account) setBackendSession(account);
-          else window.localStorage.removeItem(backendSessionStorageKey);
-        }
-      }
-      if (
-        initialRoute !== "backend" &&
-        initialRoute !== "backend-reset" &&
-        initialRoute !== "customer-reset" &&
-        initialRoute !== "supplier" &&
-        !portalSession
-      ) {
-        const storedCustomer = window.localStorage.getItem(
-          customerSessionStorageKey,
-        );
-        if (storedCustomer) {
-          const { customerId, employeeId } = JSON.parse(storedCustomer) as {
-            customerId?: number;
-            employeeId?: number;
-          };
-          const customer = customers.find((item) => item.id === customerId);
-          const employee = customer?.employees.find(
-            (item) => item.id === employeeId,
-          );
-          const routeMatches =
-            initialRoute !== "customer" ||
-            !initialPortalNumber ||
-            customer?.number.toLowerCase() ===
-              initialPortalNumber.toLowerCase();
-          if (customer && employee && routeMatches) {
-            setPortalRoute(customer.number);
-            setPortalSession({
-              customerId: customer.id,
-              employeeId: employee.id,
-              source: "customer",
-            });
-          } else if (!customer || !employee) {
-            window.localStorage.removeItem(customerSessionStorageKey);
-          }
-        }
-      }
-    } catch {
-      window.localStorage.removeItem(backendSessionStorageKey);
-      window.localStorage.removeItem(customerSessionStorageKey);
-    }
-  }, [
-    backendSession,
-    backendUsers,
-    customers,
-    databaseReady,
-    initialPortalNumber,
-    initialRoute,
-    portalSession,
-  ]);
-  /* eslint-enable react-hooks/set-state-in-effect */
-
   async function refreshData() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const stored = await apiRequest<PersistedState>("/api/state");
-      setCustomers(stored.customers);
-      setSuppliers(stored.suppliers);
-      setGroups(stored.groups);
-      setArticles(stored.articles.map(normalizeArticle));
-      setDocuments(stored.documents);
-      setBackendUsers(stored.backendUsers);
-      setWorkflowSettings({
-        ...initialWorkflowSettings,
-        ...(stored.workflowSettings ?? {}),
-      });
+      await hydrate();
     } catch {
-      // Die bestehende Ansicht bleibt erhalten, falls die Aktualisierung scheitert.
+      window.alert("Bitte erneut anmelden.");
     } finally {
       setRefreshing(false);
     }
@@ -1375,7 +1031,8 @@ export function PrintcenterApp({
     customerId: number,
   ) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const firstName = String(data.get("firstName") || "").trim();
     const lastName = String(data.get("lastName") || "").trim();
     const name = [firstName, lastName].filter(Boolean).join(" ");
@@ -1400,7 +1057,7 @@ export function PrintcenterApp({
       lastName,
       email,
       phone: String(data.get("phone") || "").trim(),
-      password: String(data.get("initialPassword") || "portal"),
+      password: String(data.get("initialPassword") || ""),
       mailToMain:
         String(data.get("mailDelivery") || "employee") === "main-and-employee",
     };
@@ -1416,7 +1073,7 @@ export function PrintcenterApp({
             : customer,
         ),
       );
-      event.currentTarget.reset();
+      form.reset();
       setNotice(
         `${name} hat jetzt einen dauerhaft gespeicherten Portalzugang.`,
       );
@@ -1528,16 +1185,8 @@ export function PrintcenterApp({
       { method: "POST", body: JSON.stringify({}) },
     );
   }
-  function updateArticleMinimum(articleId: number, minimum: number) {
-    setArticles((current) =>
-      current.map((article) =>
-        article.id === articleId
-          ? { ...article, minimum: Math.max(0, minimum) }
-          : article,
-      ),
-    );
-    setNotice("Der Meldebestand wurde vom Kunden aktualisiert.");
-  }
+  const updateArticleMinimum = (articleId: number, minimum: number) =>
+    void change("minimum", { articleId, minimum });
   async function saveSupplier(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -1770,22 +1419,6 @@ export function PrintcenterApp({
     }
     input.value = "";
   }
-  function bindGzdToArticle(
-    articleId: number,
-    file?: string,
-    url?: string,
-  ) {
-    if (!file) return;
-    const now = new Date();
-    const addedAt = new Intl.DateTimeFormat("de-CH", {
-      dateStyle: "short",
-      timeStyle: "short",
-    }).format(now);
-    const id = now.getTime() * 1000 + gzdTemplateSequence.current++;
-    setArticles((current) =>
-      attachGzdToArticle(current, { articleId, id, file, url, addedAt }),
-    );
-  }
   function createDocument(data: {
     type: DocumentType;
     customerId: number;
@@ -1860,716 +1493,80 @@ export function PrintcenterApp({
       `${next.type} ${next.number} wurde für ${customer.name} angelegt.`,
     );
   }
-  async function createCustomerRequest(data: {
-    customerId: number;
-    employeeId: number;
-    articleId: number;
-    quantities: number[];
-    deliveryDate: string;
-    note: string;
-    printFile?: string;
-    printFileUrl?: string;
-  }) {
-    const customer = customers.find((item) => item.id === data.customerId);
-    const employee = customer?.employees.find(
-      (item) => item.id === data.employeeId,
-    );
-    const article = articles.find((item) => item.id === data.articleId);
-    const groupName = article?.supplier.startsWith("group:")
-      ? article.supplier.slice(6)
-      : undefined;
-    const supplier = suppliers.find((item) => item.name === article?.supplier);
-    if (!customer || !employee || !article) return;
-    const requestedQuantities = data.quantities
-      .map(Number)
-      .filter((quantity) => quantity > 0)
-      .slice(0, 5);
-    if (!requestedQuantities.length) return;
-    const quantity = requestedQuantities[0];
-    const quantitiesText = requestedQuantities
-      .map((value) => `${value} Stück`)
-      .join(", ");
-    const targetLabel = groupName
-      ? `Lieferantengruppe · ${groupName}`
-      : (supplier?.name ?? article.supplier);
-    const id = Date.now();
-    const number = `AF-2026-${String(documents.length + 113).padStart(3, "0")}`;
-    const supplierToken = `SUP-${id}`;
-    const requestText = renderTemplate(workflowSettings.requestTemplate, {
-      supplier: targetLabel,
-      customer: customer.name,
-      quantity: quantitiesText,
-      quantities: quantitiesText,
-      article: article.name,
-      deliveryDate: data.deliveryDate,
-      note: data.note || "Keine Bemerkung",
-      project: number,
+  async function action(kind: string, data: unknown) {
+    return apiRequest<{ sent?: boolean; number?: string }>("/api/action", {
+      method: "POST",
+      body: JSON.stringify({ kind, data }),
     });
-    const requestWorkflow = workflowForDocument("Anfrage", workflowSettings);
-    const next: DocumentRecord = {
-      id,
-      number,
-      type: "Anfrage",
-      customerId: customer.id,
-      customer: customer.name,
-      employeeId: employee.id,
-      employee: employee.name,
-      supplier: targetLabel,
-      supplierId: supplier?.id,
-      supplierToken,
-      projectId: id,
-      articleId: article.id,
-      article: article.name,
-      quantity,
-      requestedQuantities,
-      unitPrice: 0,
-      subtotal: 0,
-      markupPercent: customer.markup,
-      markupAmount: 0,
-      total: 0,
-      date: today(),
-      createdAt: new Date().toISOString(),
-      deliveryDate: data.deliveryDate,
-      note: data.note,
-      requestText,
-      documentText: requestText,
-      attachDocument: requestWorkflow.attachDocument,
-      attachGzd: requestWorkflow.attachGzd,
-      printFile: data.printFile,
-      printFileUrl: data.printFileUrl,
-      status: "Versendet",
-    };
-    bindGzdToArticle(article.id, data.printFile, data.printFileUrl);
-    setDocuments((current) => [next, ...current]);
+  }
+  async function change(kind: string, data: unknown) {
     try {
-      const result = await apiRequest<{
-        ok: boolean;
-        sent: number;
-        failed: number;
-        attachmentCount: number;
-        warning?: string;
-        message: string;
-      }>("/api/request-emails", {
-        method: "POST",
-        body: JSON.stringify({
-          customerId: customer.id,
-          employeeId: employee.id,
-          articleId: article.id,
-          number: next.number,
-          projectId: next.projectId,
-          supplierToken,
-          quantities: requestedQuantities,
-          deliveryDate: data.deliveryDate,
-          note: data.note,
-          printFile: data.printFile,
-          printFileUrl: data.printFileUrl,
-        }),
-      });
-      const message = [result.message, result.warning].filter(Boolean).join(" ");
-      setNotice(`Anfrage ${next.number}: ${message}`);
-      window.dispatchEvent(
-        new CustomEvent("printcenter:request-mail-status", {
-          detail: { status: "sent", message },
-        }),
-      );
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Die Lieferantenmail konnte nicht versendet werden.";
-      setNotice(
-        `Anfrage ${next.number} wurde erstellt, aber die Lieferantenmail ist fehlgeschlagen: ${message}`,
-      );
-      window.dispatchEvent(
-        new CustomEvent("printcenter:request-mail-status", {
-          detail: { status: "error", message },
-        }),
+      const result = await action(kind, data);
+      await hydrate();
+      if (result.sent === false)
+        window.alert("Gespeichert, aber der Mailversand ist fehlgeschlagen.");
+    } catch {
+      window.alert(
+        "Änderung nicht möglich. Bitte aktualisieren Sie Ihre Ansicht.",
       );
     }
   }
-  async function createCollectiveCustomerRequest(data: {
-    customerId: number;
-    employeeId: number;
-    supplier: string;
-    items: Array<{
-      articleId: number;
-      quantities: number[];
-      printFile?: string;
-      printFileUrl?: string;
-    }>;
-    deliveryDate: string;
-    note: string;
-  }) {
-    const customer = customers.find((item) => item.id === data.customerId);
-    const employee = customer?.employees.find(
-      (item) => item.id === data.employeeId,
-    );
-    const selectedArticles = data.items
-      .map((item) => ({
-        input: item,
-        article: articles.find((article) => article.id === item.articleId),
-      }))
-      .filter(
-        (entry): entry is { input: (typeof data.items)[number]; article: Article } =>
-          Boolean(entry.article),
+  async function createCustomerRequest(data: unknown) {
+    const report = (status: string, message: string) =>
+      window.dispatchEvent(
+        new CustomEvent("printcenter:request-mail-status", {
+          detail: { status, message },
+        }),
       );
-    if (
-      !customer ||
-      !employee ||
-      !selectedArticles.length ||
-      selectedArticles.some(
-        ({ article }) =>
-          article.customerId !== customer.id || article.supplier !== data.supplier,
-      )
-    )
-      return;
-    const items: DocumentItem[] = selectedArticles.map(({ input, article }) => {
-      const requestedQuantities = input.quantities
-        .map(Number)
-        .filter((quantity) => quantity > 0)
-        .slice(0, 5);
-      return {
-        articleId: article.id,
-        sku: article.sku,
-        article: article.name,
-        quantity: requestedQuantities[0],
-        requestedQuantities,
-        unitPrice: 0,
-        subtotal: 0,
-        markupAmount: 0,
-        total: 0,
-        printFile: input.printFile,
-        printFileUrl: input.printFileUrl,
-      };
-    });
-    if (items.some((item) => !item.requestedQuantities?.length)) return;
-    items.forEach((item) =>
-      bindGzdToArticle(item.articleId, item.printFile, item.printFileUrl),
-    );
-    const groupName = data.supplier.startsWith("group:")
-      ? data.supplier.slice(6)
-      : undefined;
-    const supplier = suppliers.find((item) => item.name === data.supplier);
-    const targetLabel = groupName
-      ? `Lieferantengruppe · ${groupName}`
-      : supplier?.name || data.supplier;
-    const id = Date.now();
-    const number = `AF-2026-${String(documents.length + 113).padStart(3, "0")}`;
-    const supplierToken = `SUP-${id}`;
-    const requestWorkflow = workflowForDocument("Anfrage", workflowSettings);
-    const requestText = renderTemplate(workflowSettings.requestTemplate, {
-      supplier: targetLabel,
-      customer: customer.name,
-      quantity: `${items.length} Artikel`,
-      quantities: `${items.length} Artikel mit individuellen Staffelgrössen`,
-      article: `Sammelanfrage mit ${items.length} Artikeln`,
-      deliveryDate: data.deliveryDate,
-      note: data.note || "Keine Bemerkung",
-      project: number,
-    });
-    const first = items[0];
-    const next: DocumentRecord = {
-      id,
-      number,
-      type: "Anfrage",
-      customerId: customer.id,
-      customer: customer.name,
-      employeeId: employee.id,
-      employee: employee.name,
-      supplier: targetLabel,
-      supplierId: supplier?.id,
-      supplierToken,
-      projectId: id,
-      articleId: first.articleId,
-      article: `Sammelanfrage · ${items.length} Artikel`,
-      quantity: first.quantity,
-      requestedQuantities: first.requestedQuantities,
-      unitPrice: 0,
-      subtotal: 0,
-      markupPercent: customer.markup,
-      markupAmount: 0,
-      total: 0,
-      date: today(),
-      createdAt: new Date().toISOString(),
-      deliveryDate: data.deliveryDate,
-      note: data.note,
-      requestText,
-      documentText: requestText,
-      attachDocument: requestWorkflow.attachDocument,
-      attachGzd: requestWorkflow.attachGzd,
-      items,
-      status: "Versendet",
-    };
-    setDocuments((current) => [next, ...current]);
     try {
-      const result = await apiRequest<{
-        ok: boolean;
-        sent: number;
-        failed: number;
-        warning?: string;
-        message: string;
-      }>("/api/collective-request-emails", {
-        method: "POST",
-        body: JSON.stringify({
-          customerId: customer.id,
-          employeeId: employee.id,
-          number,
-          projectId: id,
-          supplierToken,
-          deliveryDate: data.deliveryDate,
-          note: data.note,
-          items: items.map((item) => ({
-            articleId: item.articleId,
-            quantities: item.requestedQuantities,
-            printFile: item.printFile,
-            printFileUrl: item.printFileUrl,
-          })),
-        }),
-      });
-      const message = [result.message, result.warning].filter(Boolean).join(" ");
-      setNotice(`Sammelanfrage ${number}: ${message}`);
-      window.dispatchEvent(
-        new CustomEvent("printcenter:request-mail-status", {
-          detail: { status: "sent", message },
-        }),
+      const result = await action("request", data);
+      report(
+        result.sent ? "sent" : "error",
+        "Anfrage " +
+          result.number +
+          (result.sent
+            ? " wurde versendet."
+            : " wurde gespeichert, aber der Mailversand ist fehlgeschlagen."),
       );
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Die Lieferantenmail konnte nicht versendet werden.";
-      setNotice(
-        `Sammelanfrage ${number} wurde erstellt, aber die Lieferantenmail ist fehlgeschlagen: ${message}`,
-      );
-      window.dispatchEvent(
-        new CustomEvent("printcenter:request-mail-status", {
-          detail: { status: "error", message },
-        }),
+      await refreshData();
+    } catch {
+      report(
+        "error",
+        "Anfrage nicht gespeichert. Bitte Eingaben und Sitzung prüfen.",
       );
     }
   }
+  const createCollectiveCustomerRequest = createCustomerRequest;
   async function submitSupplierOffer(data: {
-    requestId: number;
-    options?: OfferOption[];
-    items?: Array<{
-      articleId: number;
-      options: OfferOption[];
-      gzd?: string;
-      gzdUrl?: string;
-    }>;
-    deliveryDate: string;
-    deliveryNote?: string;
-    supplierReference?: string;
     gzd?: string;
     gzdUrl?: string;
-    note?: string;
+    requestId: number;
   }) {
-    const request = documents.find(
-      (item) => item.id === data.requestId && item.type === "Anfrage",
-    );
-    const collective = Boolean(request?.items?.length);
-    if (
-      !request ||
-      !data.deliveryDate ||
-      (collective
-        ? !data.items?.length
-        : !data.options?.length)
-    ) {
+    const report = (detail: object) =>
       window.dispatchEvent(
-        new CustomEvent("printcenter:supplier-offer-result", {
-          detail: {
-            status: "error",
-            message: "Die Angebotsdaten sind unvollständig.",
-          },
-        }),
+        new CustomEvent("printcenter:supplier-offer-result", { detail }),
       );
-      return;
-    }
-    const customer = customers.find((item) => item.id === request.customerId);
-    if (!customer) {
-      window.dispatchEvent(
-        new CustomEvent("printcenter:supplier-offer-result", {
-          detail: {
-            status: "error",
-            message: "Der Kunde der Anfrage wurde nicht gefunden.",
-          },
-        }),
-      );
-      return;
-    }
-    if (
-      request.items?.some(
-        (requestItem) =>
-          !data.items?.find((item) => item.articleId === requestItem.articleId)
-            ?.options.length,
-      )
-    ) {
-      window.dispatchEvent(
-        new CustomEvent("printcenter:supplier-offer-result", {
-          detail: {
-            status: "error",
-            message: "Bei mindestens einem Artikel fehlen die Staffelpreise.",
-          },
-        }),
-      );
-      return;
-    }
-    const offerItems: DocumentItem[] | undefined = request.items?.map(
-      (requestItem) => {
-        const submittedItem = data.items!.find(
-          (item) => item.articleId === requestItem.articleId,
-        )!;
-        const firstOption = submittedItem.options[0];
-        const itemSubtotal = supplierTotalForOption(firstOption);
-        const itemMarkupAmount = (itemSubtotal * customer.markup) / 100;
-        return {
-          ...requestItem,
-          quantity: firstOption.quantity,
-          unitPrice: firstOption.unitPrice,
-          subtotal: itemSubtotal,
-          markupAmount: itemMarkupAmount,
-          total: itemSubtotal + itemMarkupAmount,
-          supplierGzd: submittedItem.gzd,
-          supplierGzdUrl:
-            submittedItem.gzdUrl ||
-            (submittedItem.gzd === requestItem.printFile
-              ? requestItem.printFileUrl
-              : submittedItem.gzd
-                ? storedFileUrls.get(submittedItem.gzd)
-                : undefined),
-          gzdStatus: submittedItem.gzd ? "In Prüfung" : undefined,
-          offerOptions: submittedItem.options,
-        };
-      },
-    );
-    const first = offerItems?.[0]?.offerOptions?.[0] ?? data.options?.[0];
-    if (!first) return;
-    const subtotal = offerItems?.length
-      ? offerItems.reduce((sum, item) => sum + item.subtotal, 0)
-      : supplierTotalForOption(first);
-    const markupAmount = (subtotal * customer.markup) / 100;
-    const id = Date.now();
-    const number = `AN-2026-${String(documents.length + 113).padStart(3, "0")}`;
-    const offerWorkflow = workflowForDocument("Angebot", workflowSettings);
-    const documentText = renderTemplate(offerWorkflow.template, {
-      supplier: request.supplier ?? "Lieferant",
-      customer: customer.name,
-      article: collective
-        ? `Sammelofferte mit ${offerItems?.length ?? 0} Artikeln`
-        : request.article,
-      quantity: first.quantity,
-      deliveryDate: data.deliveryDate,
-      note: data.deliveryNote ?? data.note ?? request.note ?? "",
-      project: request.projectId ?? request.id,
-      total: subtotal + markupAmount,
-    });
-    const supplierGzdUrl =
-      data.gzdUrl ??
-      (data.gzd === request.printFile
-        ? request.printFileUrl
-        : data.gzd
-          ? storedFileUrls.get(data.gzd)
-          : undefined);
-    if (offerItems?.length) {
-      offerItems.forEach((item) =>
-        bindGzdToArticle(item.articleId, item.supplierGzd, item.supplierGzdUrl),
-      );
-    } else if (request.articleId) {
-      bindGzdToArticle(request.articleId, data.gzd, supplierGzdUrl);
-    }
-    const offer: DocumentRecord = {
-      ...request,
-      id,
-      number,
-      type: "Angebot",
-      projectId: request.projectId ?? request.id,
-      quantity: first.quantity,
-      unitPrice: first.unitPrice,
-      subtotal,
-      markupAmount,
-      total: subtotal + markupAmount,
-      date: today(),
-      createdAt: new Date().toISOString(),
-      pdfUrl: undefined,
-      supplierDeliveryDate: data.deliveryDate,
-      supplierDeliveryNote: data.deliveryNote?.trim() || undefined,
-      supplierReference: data.supplierReference?.trim() || undefined,
-      supplierLeadTime: undefined,
-      documentText,
-      attachDocument: offerWorkflow.attachDocument,
-      attachGzd: offerWorkflow.attachGzd,
-      supplierGzd: data.gzd,
-      supplierGzdUrl,
-      supplierNote: data.note,
-      gzdStatus: data.gzd ? "In Prüfung" : undefined,
-      offerOptions: collective ? undefined : data.options,
-      items: offerItems,
-      status: "Offen",
-    };
-    let mailMessage = "";
-    let mailError = "";
     try {
-      const result = await apiRequest<{
-        ok: boolean;
-        sent: number;
-        failed: number;
-        attachmentCount: number;
-        warning?: string;
-        message: string;
-      }>(collective ? "/api/collective-offer-emails" : "/api/offer-emails", {
-        method: "POST",
-        body: JSON.stringify({
-          requestId: request.id,
-          supplierToken: request.supplierToken,
-          offerNumber: offer.number,
-          options: data.options,
-          items: data.items,
-          deliveryDate: data.deliveryDate,
-          deliveryNote: data.deliveryNote,
-          supplierReference: data.supplierReference,
-          gzd: data.gzd,
-          gzdUrl: supplierGzdUrl,
-          note: data.note,
-        }),
+      const result = await action("offer", {
+        ...data,
+        gzdUrl:
+          data.gzdUrl || (data.gzd ? storedFileUrls.get(data.gzd) : undefined),
       });
-      mailMessage = [result.message, result.warning].filter(Boolean).join(" ");
-    } catch (error) {
-      mailError =
-        error instanceof Error
-          ? error.message
-          : "Die Angebotsmail konnte nicht versendet werden.";
+      report({ status: "success", offerNumber: result.number });
+    } catch {
+      report({
+        status: "error",
+        message:
+          "Übermittlung nicht möglich. Bitte Eingaben und Gültigkeit des Links prüfen.",
+      });
     }
-    setDocuments((current) => [
-      offer,
-      ...current.map((item) =>
-        item.id === request.id
-          ? { ...item, pdfUrl: undefined, status: "Bestätigt" as const }
-          : item,
-      ),
-    ]);
-    setNotice(
-      mailError
-        ? `Angebot ${offer.number} wurde gespeichert, aber die Kundenmail ist fehlgeschlagen: ${mailError}`
-        : `Angebot ${offer.number}: ${mailMessage}`,
-    );
-    window.dispatchEvent(
-      new CustomEvent("printcenter:supplier-offer-result", {
-        detail: { status: "success", offerNumber: offer.number },
-      }),
-    );
   }
-  async function acceptOffer(
+  const acceptOffer = (
     offerId: number,
     quantity: number,
     itemQuantities?: Record<string, number>,
-  ) {
-    const offer = documents.find(
-      (item) => item.id === offerId && item.type === "Angebot",
-    );
-    if (!offer) return;
-    const option = offer.offerOptions?.find(
-      (item) => item.quantity === quantity,
-    ) ?? { quantity, unitPrice: offer.unitPrice };
-    const selectedItems = offer.items?.map((item) => {
-      const selectedQuantity = itemQuantities?.[String(item.articleId)] ?? item.quantity;
-      const selectedOption =
-        item.offerOptions?.find(
-          (offerOption) => offerOption.quantity === selectedQuantity,
-        ) ?? {
-          quantity: selectedQuantity,
-          unitPrice: item.unitPrice,
-          supplierTotal: item.subtotal,
-        };
-      const itemSubtotal = supplierTotalForOption(selectedOption);
-      const itemCustomerTotal = customerTotalForOption(
-        selectedOption,
-        offer.markupPercent,
-      );
-      return {
-        source: item,
-        option: selectedOption,
-        subtotal: itemSubtotal,
-        customerTotal: itemCustomerTotal,
-      };
-    });
-    const orderSubtotal = selectedItems?.length
-      ? selectedItems.reduce((sum, item) => sum + item.subtotal, 0)
-      : supplierTotalForOption(option);
-    const customerTotal = selectedItems?.length
-      ? selectedItems.reduce((sum, item) => sum + item.customerTotal, 0)
-      : customerTotalForOption(option, offer.markupPercent);
-    const orderId = Date.now();
-    const confirmationId = orderId + 1;
-    const orderNumber = `BE-2026-${String(documents.length + 113).padStart(3, "0")}`;
-    const confirmationNumber = `AB-2026-${String(documents.length + 114).padStart(3, "0")}`;
-    const orderWorkflow = workflowForDocument("Bestellung", workflowSettings);
-    const confirmationWorkflow = workflowForDocument(
-      "Auftragsbestätigung",
-      workflowSettings,
-    );
-    const bindingNotice = offer.supplierDeliveryDate
-      ? `Das vom Lieferanten eingetragene Lieferdatum ${offer.supplierDeliveryDate} ist bei Bestellung innerhalb von 72 Stunden nach Angebotsabgabe verbindlich.`
-      : "";
-    const supplierReferenceLine = offer.supplierReference
-      ? `Lieferantenreferenz: ${offer.supplierReference}`
-      : "";
-    const orderText = renderTemplate(orderWorkflow.template, {
-      supplier: offer.supplier ?? "Lieferant",
-      customer: offer.customer,
-      article: offer.article,
-      quantity: selectedItems?.length
-        ? `${selectedItems.length} Artikel`
-        : option.quantity,
-      deliveryDate:
-        offer.supplierDeliveryDate ?? offer.deliveryDate ?? "auf Anfrage",
-      note: offer.supplierDeliveryNote ?? offer.supplierNote ?? "",
-      project: offer.projectId ?? offer.id,
-      total: orderSubtotal,
-      supplierReference: offer.supplierReference ?? "",
-    });
-    const orderItems: DocumentItem[] | undefined = selectedItems?.map(
-      ({ source, option: selectedOption, subtotal: itemSubtotal }) => ({
-        ...source,
-        quantity: selectedOption.quantity,
-        unitPrice: selectedOption.unitPrice,
-        subtotal: itemSubtotal,
-        markupAmount: 0,
-        total: itemSubtotal,
-        requestedQuantities: undefined,
-        offerOptions: undefined,
-      }),
-    );
-    const order: DocumentRecord = {
-      ...offer,
-      id: orderId,
-      number: orderNumber,
-      type: "Bestellung",
-      quantity: orderItems?.[0]?.quantity ?? option.quantity,
-      unitPrice: orderItems?.[0]?.unitPrice ?? option.unitPrice,
-      subtotal: orderSubtotal,
-      markupPercent: 0,
-      markupAmount: 0,
-      total: orderSubtotal,
-      date: today(),
-      createdAt: new Date(orderId).toISOString(),
-      pdfUrl: undefined,
-      bindingDeliveryConfirmationDue: undefined,
-      documentText: [orderText, supplierReferenceLine, bindingNotice]
-        .filter(Boolean)
-        .join("\n\n"),
-      note: [
-        offer.supplierReference ? `Referenz: ${offer.supplierReference}` : "",
-        offer.supplierDeliveryNote,
-        offer.supplierNote,
-        bindingNotice,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-      attachDocument: orderWorkflow.attachDocument,
-      attachGzd: orderWorkflow.attachGzd,
-      offerOptions: selectedItems?.length ? undefined : offer.offerOptions,
-      items: orderItems,
-      status: "Versendet",
-    };
-    const confirmationText = renderTemplate(confirmationWorkflow.template, {
-      supplier: offer.supplier ?? "Lieferant",
-      customer: offer.customer,
-      article: offer.article,
-      quantity: selectedItems?.length
-        ? `${selectedItems.length} Artikel`
-        : option.quantity,
-      deliveryDate:
-        offer.supplierDeliveryDate ?? offer.deliveryDate ?? "auf Anfrage",
-      note: offer.supplierDeliveryNote ?? offer.supplierNote ?? "",
-      project: offer.projectId ?? offer.id,
-      total: customerTotal,
-      date: today(),
-      createdAt: new Date(confirmationId).toISOString(),
-    });
-    const confirmationItems: DocumentItem[] | undefined = selectedItems?.map(
-      ({ source, option: selectedOption, subtotal: itemSubtotal, customerTotal: itemTotal }) => ({
-        ...source,
-        quantity: selectedOption.quantity,
-        unitPrice: selectedOption.unitPrice,
-        subtotal: itemSubtotal,
-        markupAmount: itemTotal - itemSubtotal,
-        total: itemTotal,
-        requestedQuantities: undefined,
-        offerOptions: undefined,
-      }),
-    );
-    const confirmation: DocumentRecord = {
-      ...offer,
-      id: confirmationId,
-      number: confirmationNumber,
-      type: "Auftragsbestätigung",
-      quantity: confirmationItems?.[0]?.quantity ?? option.quantity,
-      unitPrice: confirmationItems?.[0]?.unitPrice ?? option.unitPrice,
-      subtotal: orderSubtotal,
-      markupPercent: offer.markupPercent,
-      markupAmount: customerTotal - orderSubtotal,
-      total: customerTotal,
-      pdfUrl: undefined,
-      documentText: confirmationText,
-      note: [offer.supplierDeliveryNote, offer.supplierNote]
-        .filter(Boolean)
-        .join("\n\n"),
-      attachDocument: confirmationWorkflow.attachDocument,
-      attachGzd: confirmationWorkflow.attachGzd,
-      offerOptions: selectedItems?.length ? undefined : offer.offerOptions,
-      items: confirmationItems,
-      status: "Bestätigt",
-    };
-    setDocuments((current) => [
-      confirmation,
-      order,
-      ...current.map((item) =>
-        item.id === offer.id
-          ? { ...item, pdfUrl: undefined, status: "Bestätigt" as const }
-          : item,
-      ),
-    ]);
-    try {
-      const result = await apiRequest<{ ok: boolean; message: string }>(
-        "/api/order-emails",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            offerId: offer.id,
-            orderNumber: order.number,
-            quantity,
-            itemQuantities,
-          }),
-        },
-      );
-      setNotice(
-        `Bestellung ${order.number} wurde intern gemeldet und Auftragsbestätigung ${confirmation.number} erzeugt. ${result.message}`,
-      );
-    } catch (error) {
-      setNotice(
-        `Bestellung ${order.number} und Auftragsbestätigung ${confirmation.number} wurden erzeugt, aber die interne Bestellmail ist fehlgeschlagen: ${error instanceof Error ? error.message : "Unbekannter Fehler"}`,
-      );
-    }
-  }
-  function rejectOffer(offerId: number) {
-    const offer = documents.find(
-      (item) => item.id === offerId && item.type === "Angebot",
-    );
-    if (!offer) return;
-    const projectId = offer.projectId ?? offer.id;
-    setDocuments((current) =>
-      current.filter(
-        (item) =>
-          !(
-            item.projectId === projectId &&
-            (item.type === "Anfrage" || item.type === "Angebot")
-          ),
-      ),
-    );
-    setNotice(
-      `Angebot ${offer.number} und alle zugehörigen Anfragebelege wurden gelöscht.`,
-    );
-  }
+  ) => change("accept", { offerId, quantity, itemQuantities });
+  const rejectOffer = (offerId: number) => change("reject", { offerId });
   function updateDocument(data: DocumentEditData) {
     const customer = customers.find((item) => item.id === data.customerId);
     const employee = customer?.employees.find(
@@ -2616,16 +1613,14 @@ export function PrintcenterApp({
                 article: itemArticle.name,
                 quantity,
                 requestedQuantities:
-                  document.type === "Anfrage"
-                    ? requestedQuantities
-                    : undefined,
+                  document.type === "Anfrage" ? requestedQuantities : undefined,
                 unitPrice,
                 subtotal,
                 markupAmount,
                 total: subtotal + markupAmount,
               } satisfies DocumentItem;
             })
-            .filter((item): item is DocumentItem => Boolean(item));
+            .filter((item) => item !== null);
           if (!nextItems.length) return document;
           const subtotal = nextItems.reduce(
             (sum, item) => sum + item.subtotal,
@@ -2760,11 +1755,7 @@ export function PrintcenterApp({
         ).detail,
       );
     const onEdit = (event: Event) =>
-      updateDocument(
-        (
-          event as CustomEvent<DocumentEditData>
-        ).detail,
-      );
+      updateDocument((event as CustomEvent<DocumentEditData>).detail);
     const onDelete = (event: Event) => {
       const detail = (event as CustomEvent<{ id: number }>).detail;
       const document = documents.find((item) => item.id === detail.id);
@@ -2798,18 +1789,17 @@ export function PrintcenterApp({
           itemQuantities?: Record<string, number>;
         }>
       ).detail;
-      void acceptOffer(
-        detail.offerId,
-        detail.quantity,
-        detail.itemQuantities,
-      );
+      void acceptOffer(detail.offerId, detail.quantity, detail.itemQuantities);
     };
     const onReject = (event: Event) =>
       rejectOffer((event as CustomEvent<{ offerId: number }>).detail.offerId);
     const onSupplierOpen = (event: Event) => {
       const token = (event as CustomEvent<{ token: string }>).detail.token;
-      setSupplierRoute(token);
-      window.history.pushState({}, "", `/supplier-offer/${token}`);
+      window.open(
+        "/supplier-offer/" + encodeURIComponent(token),
+        "_blank",
+        "noopener",
+      );
     };
     const onGzdStatus = (event: Event) => {
       const { documentId, articleId, status } = (
@@ -2819,23 +1809,7 @@ export function PrintcenterApp({
           status: GzdStatus;
         }>
       ).detail;
-      setDocuments((current) =>
-        current.map((document) =>
-          document.id === documentId
-            ? articleId
-              ? {
-                  ...document,
-                  items: document.items?.map((item) =>
-                    item.articleId === articleId
-                      ? { ...item, gzdStatus: status }
-                      : item,
-                  ),
-                  pdfUrl: undefined,
-                }
-              : { ...document, gzdStatus: status, pdfUrl: undefined }
-            : document,
-        ),
-      );
+      void change("gzd", { documentId, articleId, status });
     };
     window.addEventListener("printcenter:request", onRequest);
     window.addEventListener(
@@ -2882,14 +1856,11 @@ export function PrintcenterApp({
     }>(`/api/portal-previews/${encodeURIComponent(previewToken)}`, {
       method: "POST",
     })
-      .then((preview) => {
+      .then(async (preview) => {
         if (preview.expiresAt <= Date.now())
           throw new Error("Die Backend-Freigabe ist abgelaufen.");
-        setPortalSession({
-          customerId: preview.customerId,
-          employeeId: preview.employeeId,
-          source: "backend-preview",
-        });
+        sessionStorage.setItem("pc-preview", "1");
+        await hydrate();
         const cleanUrl = new URL(window.location.href);
         cleanUrl.searchParams.delete("portal-preview");
         window.history.replaceState(
@@ -2909,64 +1880,28 @@ export function PrintcenterApp({
       if (customer) window.history.replaceState({}, "", `/${customer.number}`);
     }
   }, [portalSession, customers]);
-  function signIn(email: string, password: string) {
-    const account = backendUsers.find(
-      (user) =>
-        user.active &&
-        user.email.toLowerCase() === email.toLowerCase() &&
-        user.password === password,
-    );
-    if (!account) return false;
-    setBackendSession(account);
+  async function signIn(
+    email: string,
+    password: string,
+    customerNumber?: string,
+  ) {
     try {
-      window.localStorage.setItem(
-        backendSessionStorageKey,
-        JSON.stringify({ userId: account.id }),
-      );
+      if (customerNumber) sessionStorage.removeItem("pc-preview");
+      await apiRequest("/api/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password, customerNumber }),
+      });
+      await hydrate();
+      return true;
     } catch {
-      // Die Anmeldung funktioniert auch, wenn der Browser Speicher blockiert.
+      return false;
     }
-    return true;
   }
-  function startCustomerSession(customer: Customer, employee: Employee) {
-    setPortalRoute(customer.number);
-    setPortalSession({
-      customerId: customer.id,
-      employeeId: employee.id,
-      source: "customer",
-    });
-    try {
-      window.localStorage.setItem(
-        customerSessionStorageKey,
-        JSON.stringify({ customerId: customer.id, employeeId: employee.id }),
-      );
-    } catch {
-      // Die Anmeldung funktioniert auch, wenn der Browser Speicher blockiert.
-    }
-    window.history.replaceState({}, "", `/${customer.number}`);
-  }
-  function signInCustomer(
+  const signInCustomer = (
     customerNumber: string,
     email: string,
     password: string,
-  ) {
-    const normalizedNumber = customerNumber.trim().toLocaleLowerCase("de-CH");
-    const normalizedEmail = email.trim().toLocaleLowerCase("de-CH");
-    const customer = customers.find(
-      (item) => item.number.toLocaleLowerCase("de-CH") === normalizedNumber,
-    );
-    const employee = customer?.employees.find(
-      (item) => item.email.toLocaleLowerCase("de-CH") === normalizedEmail,
-    );
-    if (
-      !customer ||
-      !employee ||
-      password !== (employee.password ?? "portal")
-    )
-      return false;
-    startCustomerSession(customer, employee);
-    return true;
-  }
+  ) => signIn(email, password, customerNumber);
   async function openPortalPreview(customerId: number, employee: Employee) {
     const customer = customers.find((item) => item.id === customerId);
     if (!customer) return;
@@ -2993,20 +1928,15 @@ export function PrintcenterApp({
       );
     }
   }
-  function leavePortal() {
+  async function leavePortal() {
     const customer = customers.find(
       (item) => item.id === portalSession?.customerId,
     );
     const customerPath = customer ? `/${customer.number}` : "/";
     const wasBackendPreview = portalSession?.source === "backend-preview";
-    if (!wasBackendPreview)
-      try {
-        window.localStorage.removeItem(customerSessionStorageKey);
-      } catch {
-        // Abmelden bleibt auch ohne verfügbaren Browser-Speicher möglich.
-      }
+    await apiRequest("/api/logout", { method: "POST" });
+    sessionStorage.removeItem("pc-preview");
     setPortalSession(null);
-    setPortalRoute(customer?.number ?? null);
     window.history.replaceState({}, "", customerPath);
     if (wasBackendPreview) window.close();
   }
@@ -3068,7 +1998,7 @@ export function PrintcenterApp({
               ...current,
               name: normalizedName,
               email: normalizedEmail,
-              password: password || current.password,
+              password: "",
             }
           : current,
       );
@@ -3169,23 +2099,11 @@ export function PrintcenterApp({
     return <BackendPasswordReset token={initialBackendResetToken} />;
   if (initialRoute === "customer-reset" && initialCustomerResetToken)
     return <CustomerPasswordReset token={initialCustomerResetToken} />;
-  const portalCustomer = portalRoute
-    ? customers.find(
-        (item) => item.number.toLowerCase() === portalRoute.toLowerCase(),
-      )
-    : undefined;
   if (
     portalPreviewStatus === "pending" ||
     (portalPreviewStatus === "authorized" && !databaseReady)
   )
     return <PortalPreviewLoading />;
-  if (portalCustomer && !portalSession)
-    return (
-      <PortalLogin
-        customer={portalCustomer}
-        onLogin={(employee) => startCustomerSession(portalCustomer, employee)}
-      />
-    );
   if (portalSession) {
     const customer = customers.find(
       (item) => item.id === portalSession.customerId,
@@ -3319,14 +2237,8 @@ export function PrintcenterApp({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      try {
-                        window.localStorage.removeItem(
-                          backendSessionStorageKey,
-                        );
-                      } catch {
-                        // Die Sitzung wird mindestens im aktuellen Tab beendet.
-                      }
+                    onClick={async () => {
+                      await apiRequest("/api/logout", { method: "POST" });
                       setBackendSession(null);
                     }}
                   >
@@ -3435,6 +2347,7 @@ export function PrintcenterApp({
               currentUser={backendSession}
               workflow={workflowSettings}
               onStateImported={(state) => {
+                revision.current = state.revision ?? "0";
                 const normalizedArticles = state.articles.map(normalizeArticle);
                 setCustomers(state.customers);
                 setSuppliers(state.suppliers);
@@ -3538,8 +2451,16 @@ export function PrintcenterApp({
           user={backendSession}
           users={backendUsers}
           onClose={() => setProfileSettingsOpen(false)}
-          onSave={(name, email) => {
-            updateBackendUser(backendSession.id, name, email, "");
+          onSave={async (name, email) => {
+            try {
+              await apiRequest("/api/profile", {
+                method: "PUT",
+                body: JSON.stringify({ name, email }),
+              });
+              await hydrate();
+            } catch {
+              return window.alert("Profil konnte nicht gespeichert werden.");
+            }
             setProfileSettingsOpen(false);
           }}
         />
@@ -3944,10 +2865,7 @@ function CustomersView({
                           employee={editingEmployee}
                           onCancel={() => setEditingEmployeeId(null)}
                           onSendLogin={() =>
-                            onSendEmployeeLogin(
-                              customer.id,
-                              editingEmployee.id,
-                            )
+                            onSendEmployeeLogin(customer.id, editingEmployee.id)
                           }
                           onSubmit={async (data) => {
                             if (
@@ -4251,8 +3169,8 @@ function EmployeeEditForm({
           {sendingLogin ? "Wird versendet…" : "Logindaten per E-Mail senden"}
         </button>
         <small>
-          Sendet Login, gespeichertes Passwort und den Firmenportal-Link an
-          {" "}{employee.email}.
+          Sendet Login, gespeichertes Passwort und den Firmenportal-Link an{" "}
+          {employee.email}.
         </small>
         {sendError && <p className="form-error">{sendError}</p>}
       </div>
@@ -4523,9 +3441,7 @@ function SuppliersView({
                     </div>
                     <div>
                       <p className="eyebrow">PRODUKTION</p>
-                      <p>
-                        Gruppe: {supplier.group || "Ohne Gruppe"}
-                      </p>
+                      <p>Gruppe: {supplier.group || "Ohne Gruppe"}</p>
                     </div>
                     <div className="expanded-actions">
                       <button
@@ -5041,8 +3957,7 @@ function EditDocumentForm({
         : Math.max(0, item.quantity) * Math.max(0, item.unitPrice)),
     0,
   );
-  const collectiveTotal =
-    collectiveSubtotal * (1 + markupPercent / 100);
+  const collectiveTotal = collectiveSubtotal * (1 + markupPercent / 100);
   const eligibleArticles = articles.filter(
     (article) => article.customerId === customerId,
   );
@@ -5085,9 +4000,7 @@ function EditDocumentForm({
                   const values = item.quantities
                     .map(Number)
                     .filter((value) => value > 0);
-                  return values.length
-                    ? values
-                    : [Math.max(1, item.quantity)];
+                  return values.length ? values : [Math.max(1, item.quantity)];
                 })(),
                 quantity: item.quantity,
                 unitPrice: isRequest ? 0 : item.unitPrice,
@@ -5167,9 +4080,7 @@ function EditDocumentForm({
               type="number"
               min="1"
               value={quantity}
-              onChange={(event) =>
-                setQuantity(Number(event.target.value) || 0)
-              }
+              onChange={(event) => setQuantity(Number(event.target.value) || 0)}
             />
           </label>
         )}
@@ -5352,9 +4263,15 @@ function EditDocumentForm({
       {isCollective ? (
         <div className="request-price-note customer-price-summary">
           <strong>
-            {isRequest ? "Sammelanfrage ohne Preise" : "Gesamtsumme exkl. MwSt."}
+            {isRequest
+              ? "Sammelanfrage ohne Preise"
+              : "Gesamtsumme exkl. MwSt."}
           </strong>
-          <span>{isRequest ? `${itemDrafts.length} Artikel` : formatMoney(collectiveTotal)}</span>
+          <span>
+            {isRequest
+              ? `${itemDrafts.length} Artikel`
+              : formatMoney(collectiveTotal)}
+          </span>
           <button className="primary-button" type="submit">
             Sammelbeleg speichern &amp; PDF neu erzeugen
           </button>
@@ -5767,7 +4684,9 @@ function ArticlesView({
               .filter(
                 (document) =>
                   document.articleId === article.id ||
-                  document.items?.some((item) => item.articleId === article.id) ||
+                  document.items?.some(
+                    (item) => item.articleId === article.id,
+                  ) ||
                   (!document.articleId && document.article === article.name),
               )
               .sort(
@@ -5790,7 +4709,9 @@ function ArticlesView({
                   </span>
                   <span>
                     <strong>{article.designation1}</strong>
-                    <small>{article.designation2 || "Keine Bezeichnung 2"}</small>
+                    <small>
+                      {article.designation2 || "Keine Bezeichnung 2"}
+                    </small>
                     <small>{formatMoney(article.unitPrice)} / Stück</small>
                   </span>
                   <span>{customer?.name ?? "Nicht zugeordnet"}</span>
@@ -5887,7 +4808,8 @@ function ArticlesView({
                                 <span>
                                   <strong>{document.number}</strong>
                                   <small>
-                                    Projekt {document.projectId ?? "–"} · {document.date}
+                                    Projekt {document.projectId ?? "–"} ·{" "}
+                                    {document.date}
                                   </small>
                                 </span>
                                 <span>{document.type}</span>
@@ -5990,11 +4912,7 @@ function ArticleForm({
       </label>
       <label>
         Bestand
-        <input
-          name="stock"
-          type="number"
-          defaultValue={article?.stock ?? 0}
-        />
+        <input name="stock" type="number" defaultValue={article?.stock ?? 0} />
       </label>
       <label>
         Meldebestand
@@ -6510,7 +5428,8 @@ function StockArticleDetail({
                   <span>{document.number}</span>
                   <strong>{document.type}</strong>
                   <small>
-                    Projekt {document.projectId ?? "-"} · Artikel-Nr. {article.sku}
+                    Projekt {document.projectId ?? "-"} · Artikel-Nr.{" "}
+                    {article.sku}
                     {" · "}
                     {document.items?.find(
                       (item) => item.articleId === article.id,
@@ -6792,7 +5711,8 @@ function CustomerPortal({
       ? Object.fromEntries(
           document.items.map((item) => [
             String(item.articleId),
-            offerQuantities[`${document.id}:${item.articleId}`] ?? item.quantity,
+            offerQuantities[`${document.id}:${item.articleId}`] ??
+              item.quantity,
           ]),
         )
       : undefined;
@@ -6881,9 +5801,7 @@ function CustomerPortal({
           customer={customer}
           employee={employee}
           onClose={() => setProfileSettingsOpen(false)}
-          onSave={(draft) =>
-            onEmployeeUpdate(customer.id, employee.id, draft)
-          }
+          onSave={(draft) => onEmployeeUpdate(customer.id, employee.id, draft)}
         />
       )}
       <section className="portal-tiles">
@@ -7186,13 +6104,23 @@ function CustomerPortal({
             aria-labelledby="request-confirmation-title"
           >
             <span className="request-confirmation-mark" aria-hidden="true">
-              ✓
+              {requestConfirmation.mailStatus === "sent"
+                ? "✓"
+                : requestConfirmation.mailStatus === "sending"
+                  ? "…"
+                  : "!"}
             </span>
-            <p className="eyebrow">ANFRAGE ERFOLGREICH</p>
-            <h2 id="request-confirmation-title">Vielen Dank.</h2>
+            <p className="eyebrow">ANFRAGE</p>
+            <h2 id="request-confirmation-title">
+              {requestConfirmation.mailStatus === "sent"
+                ? "Vielen Dank."
+                : requestConfirmation.mailStatus === "sending"
+                  ? "Wird übermittelt …"
+                  : "Bitte prüfen."}
+            </h2>
             <p>
               Ihre Anfrage für <strong>{requestConfirmation.article}</strong> (
-              {requestConfirmation.sku}) wurde erstellt und wird nun bearbeitet.
+              {requestConfirmation.sku}).
             </p>
             <p
               className={`request-confirmation-mail request-confirmation-mail--${requestConfirmation.mailStatus}`}
@@ -7206,7 +6134,7 @@ function CustomerPortal({
                 (requestConfirmation.mailMessage ||
                   "Die Lieferantenmail wurde erfolgreich versendet.")}
               {requestConfirmation.mailStatus === "error" &&
-                `Die Anfrage bleibt gespeichert. Mailversand fehlgeschlagen: ${requestConfirmation.mailMessage || "Unbekannter Fehler"}`}
+                requestConfirmation.mailMessage}
             </p>
             <button
               className="primary-button"
@@ -7253,7 +6181,8 @@ function PortalDocuments({
       ? document.items.map((item) => item.sku).join(", ")
       : (articles.find(
           (article) =>
-            article.id === document.articleId || article.name === document.article,
+            article.id === document.articleId ||
+            article.name === document.article,
         )?.sku ?? "Nicht zugeordnet");
   const visibleDocuments = documents
     .filter(
@@ -7270,7 +6199,8 @@ function PortalDocuments({
           [
             document.article,
             articleSkuForDocument(document),
-            ...(document.items?.flatMap((item) => [item.article, item.sku]) ?? []),
+            ...(document.items?.flatMap((item) => [item.article, item.sku]) ??
+              []),
           ].some((value) =>
             normalizeHistoryFilter(value).includes(
               normalizeHistoryFilter(articleQuery),
@@ -7408,10 +6338,7 @@ function PortalDocuments({
                     ) ?? itemOptions[0];
                   return (
                     sum +
-                    customerTotalForOption(
-                      itemOption,
-                      document.markupPercent,
-                    )
+                    customerTotalForOption(itemOption, document.markupPercent)
                   );
                 }, 0)
               : customerTotalForOption(selectedOption, document.markupPercent);
@@ -7420,13 +6347,12 @@ function PortalDocuments({
               document.type === "Auftragsbestätigung";
             const displayedTotal =
               document.type === "Angebot" ? selectedTotal : document.total;
-            const displayedUnitPrice =
-              collectiveItems.length
-                ? 0
-                : displayedTotal /
-              (document.type === "Angebot"
-                ? selectedOption.quantity
-                : document.quantity);
+            const displayedUnitPrice = collectiveItems.length
+              ? 0
+              : displayedTotal /
+                (document.type === "Angebot"
+                  ? selectedOption.quantity
+                  : document.quantity);
             const requestOffered =
               document.type === "Anfrage" && document.status === "Bestätigt";
             const offerStatus =
@@ -7439,7 +6365,7 @@ function PortalDocuments({
                 : null;
             const confirmationDeliveryDate =
               document.type === "Auftragsbestätigung"
-                ? document.supplierDeliveryDate ?? document.deliveryDate
+                ? (document.supplierDeliveryDate ?? document.deliveryDate)
                 : undefined;
             return (
               <article
@@ -7680,7 +6606,8 @@ function PortalDocuments({
                                           value={option.quantity}
                                           key={option.quantity}
                                         >
-                                          {option.quantity} Stück · {formatMoney(total)}
+                                          {option.quantity} Stück ·{" "}
+                                          {formatMoney(total)}
                                         </option>
                                       );
                                     })}
@@ -7771,7 +6698,10 @@ function PortalPreviewLoading() {
         <p className="login-copy">
           Die Backend-Freigabe und die Kundendaten werden sicher übernommen.
         </p>
-        <span className="preview-loading-bar" aria-label="Portal wird geladen" />
+        <span
+          className="preview-loading-bar"
+          aria-label="Portal wird geladen"
+        />
       </section>
       <div className="login-art" aria-hidden="true">
         <span />
@@ -7791,7 +6721,7 @@ function CustomerEntryLogin({
     customerNumber: string,
     email: string,
     password: string,
-  ) => boolean;
+  ) => Promise<boolean>;
 }) {
   const [error, setError] = useState("");
   return (
@@ -7805,17 +6735,19 @@ function CustomerEntryLogin({
             center
           </span>
         </div>
-        <p className="eyebrow">KUNDENPORTAL</p>
+        <p className="eyebrow">
+          {initialCustomerNumber ? initialCustomerNumber + " · " : ""}
+          KUNDENPORTAL
+        </p>
         <h1>Kundenlogin.</h1>
         <p className="login-copy">
-          Melde dich mit Kundennummer, persönlicher Mailadresse und Passwort
-          an.
+          Melde dich mit Kundennummer, persönlicher Mailadresse und Passwort an.
         </p>
         <form
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
-            const success = onSubmit(
+            const success = await onSubmit(
               String(data.get("customerNumber") || ""),
               String(data.get("email") || ""),
               String(data.get("password") || ""),
@@ -7827,7 +6759,7 @@ function CustomerEntryLogin({
             );
           }}
         >
-          <label>
+          <label hidden={Boolean(initialCustomerNumber?.match(/^K-\d+$/i))}>
             Kundennummer
             <input
               name="customerNumber"
@@ -7866,94 +6798,6 @@ function CustomerEntryLogin({
             Kundenportal öffnen →
           </button>
         </form>
-      </section>
-      <div className="login-art" aria-hidden="true">
-        <span />
-        <i />
-        <b />
-      </div>
-    </main>
-  );
-}
-
-function PortalLogin({
-  customer,
-  onLogin,
-}: {
-  customer: Customer;
-  onLogin: (employee: Employee) => void;
-}) {
-  const [error, setError] = useState("");
-  return (
-    <main className="portal-login">
-      <section className="login-panel portal-login-panel">
-        <div className="brand brand--login">
-          <Monogram />
-          <span>
-            print
-            <br />
-            center
-          </span>
-        </div>
-        <p className="eyebrow">{customer.number} · KUNDENPORTAL</p>
-        <h1>{customer.name}</h1>
-        <p className="login-copy">
-          Melde dich mit deiner persönlichen Mailadresse an.
-        </p>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const email = String(data.get("email") || "")
-              .trim()
-              .toLowerCase();
-            const employee = customer.employees.find(
-              (item) => item.email.toLowerCase() === email,
-            );
-            if (
-              !employee ||
-              String(data.get("password") || "") !==
-                (employee.password ?? "portal")
-            ) {
-              setError("Mailadresse oder Passwort ist nicht korrekt.");
-              return;
-            }
-            onLogin(employee);
-          }}
-        >
-          <label>
-            Mailadresse
-            <input
-              name="email"
-              type="email"
-              required
-              autoComplete="username"
-              placeholder="name@kunde.ch"
-            />
-          </label>
-          <label>
-            Passwort
-            <input
-              name="password"
-              type="password"
-              required
-              autoComplete="current-password"
-              placeholder="Passwort"
-            />
-          </label>
-          {error && (
-            <p className="login-error" role="alert">
-              {error}
-            </p>
-          )}
-          <button className="primary-button" type="submit">
-            Kundenportal öffnen →
-          </button>
-        </form>
-        <p className="demo-login">
-          Demo: <strong>{customer.employees[0]?.email ?? "kein Zugang"}</strong>{" "}
-          · Passwort <strong>portal</strong>
-        </p>
       </section>
       <div className="login-art" aria-hidden="true">
         <span />
@@ -8046,7 +6890,8 @@ function CollectiveSupplierOffer({
         <div className="supplier-request-box">
           <p className="eyebrow">ANFRAGEANGABEN</p>
           <p>
-            Wunsch-Lieferdatum: <strong>{request.deliveryDate || "auf Anfrage"}</strong>
+            Wunsch-Lieferdatum:{" "}
+            <strong>{request.deliveryDate || "auf Anfrage"}</strong>
             {"\n"}
             {request.requestText || request.note || "Keine Zusatzinformationen"}
           </p>
@@ -8082,16 +6927,17 @@ function CollectiveSupplierOffer({
                     const upload = gzdUploads[item.articleId];
                     return {
                       articleId: item.articleId,
-                      options: (item.requestedQuantities ?? [item.quantity]).map(
-                        (quantity) => {
-                          const price = prices[priceKey(item.articleId, quantity)];
-                          return {
-                            quantity,
-                            unitPrice: Number(price.unit),
-                            supplierTotal: Number(price.total),
-                          };
-                        },
-                      ),
+                      options: (
+                        item.requestedQuantities ?? [item.quantity]
+                      ).map((quantity) => {
+                        const price =
+                          prices[priceKey(item.articleId, quantity)];
+                        return {
+                          quantity,
+                          unitPrice: Number(price.unit),
+                          supplierTotal: Number(price.total),
+                        };
+                      }),
                       gzd: choice === "__upload__" ? upload?.name : choice,
                       gzdUrl:
                         choice === "__upload__"
@@ -8110,7 +6956,10 @@ function CollectiveSupplierOffer({
             const quantities = item.requestedQuantities ?? [item.quantity];
             const choice = gzdChoices[item.articleId] || "";
             return (
-              <fieldset className="collective-supplier-item" key={item.articleId}>
+              <fieldset
+                className="collective-supplier-item"
+                key={item.articleId}
+              >
                 <legend>
                   {itemIndex + 1}. {item.article} · {item.sku}
                 </legend>
@@ -8230,7 +7079,9 @@ function CollectiveSupplierOffer({
                     {gzdUploading[item.articleId]
                       ? "Datei wird gespeichert …"
                       : gzdUploads[item.articleId]?.name ||
-                        (choice && choice !== "__upload__" ? choice : "Optional")}
+                        (choice && choice !== "__upload__"
+                          ? choice
+                          : "Optional")}
                   </small>
                 </label>
               </fieldset>
@@ -8303,7 +7154,9 @@ function CollectiveSupplierOffer({
               )
             }
           >
-            {submitting ? "Offerte wird übermittelt …" : "Sammelofferte senden →"}
+            {submitting
+              ? "Offerte wird übermittelt …"
+              : "Sammelofferte senden →"}
           </button>
         </form>
       </section>
@@ -8750,9 +7603,7 @@ function SupplierPortalLoading() {
       <section className="supplier-loading-card" role="status">
         <p className="eyebrow">LIEFERANTENLINK</p>
         <h1>Anfrage wird geladen.</h1>
-        <p>
-          Der sichere Link und die zugehörigen Artikeldaten werden geprüft.
-        </p>
+        <p>Der sichere Link und die zugehörigen Artikeldaten werden geprüft.</p>
         <span
           className="preview-loading-bar"
           aria-label="Lieferantenanfrage wird geladen"
@@ -8810,7 +7661,9 @@ function CustomerProfileSettings({
             setError("");
             try {
               await onSave({
-                salutation: String(data.get("salutation") || "Divers") as Salutation,
+                salutation: String(
+                  data.get("salutation") || "Divers",
+                ) as Salutation,
                 firstName: String(data.get("firstName") || "").trim(),
                 lastName: String(data.get("lastName") || "").trim(),
                 email: String(data.get("email") || "").trim(),
@@ -8830,7 +7683,10 @@ function CustomerProfileSettings({
         >
           <label>
             Anrede
-            <select name="salutation" defaultValue={employee.salutation ?? "Divers"}>
+            <select
+              name="salutation"
+              defaultValue={employee.salutation ?? "Divers"}
+            >
               <option value="Frau">Frau</option>
               <option value="Herr">Herr</option>
               <option value="Divers">Divers</option>
@@ -8840,7 +7696,9 @@ function CustomerProfileSettings({
             Vorname
             <input
               name="firstName"
-              defaultValue={employee.firstName ?? employee.name.split(" ")[0] ?? ""}
+              defaultValue={
+                employee.firstName ?? employee.name.split(" ")[0] ?? ""
+              }
               required
             />
           </label>
@@ -8856,14 +7714,25 @@ function CustomerProfileSettings({
           </label>
           <label>
             Mailadresse / Login
-            <input name="email" type="email" defaultValue={employee.email} required />
+            <input
+              name="email"
+              type="email"
+              defaultValue={employee.email}
+              required
+            />
           </label>
           <label className="profile-settings-wide-field">
             Telefon
             <input name="phone" type="tel" defaultValue={employee.phone} />
           </label>
-          {error && <p className="login-error profile-settings-wide-field">{error}</p>}
-          <button className="primary-button profile-settings-wide-field" type="submit" disabled={saving}>
+          {error && (
+            <p className="login-error profile-settings-wide-field">{error}</p>
+          )}
+          <button
+            className="primary-button profile-settings-wide-field"
+            type="submit"
+            disabled={saving}
+          >
             {saving ? "Daten werden gespeichert …" : "Daten speichern"}
           </button>
         </form>
@@ -8871,7 +7740,8 @@ function CustomerProfileSettings({
           <div>
             <strong>Passwort zurücksetzen</strong>
             <p>
-              Ein einmaliger Link wird an <strong>{employee.email}</strong> gesendet.
+              Ein einmaliger Link wird an <strong>{employee.email}</strong>{" "}
+              gesendet.
             </p>
           </div>
           <button
@@ -8882,13 +7752,16 @@ function CustomerProfileSettings({
               setSendingReset(true);
               setError("");
               try {
-                await apiRequest<{ ok: boolean }>("/api/customer-password-resets", {
-                  method: "POST",
-                  body: JSON.stringify({
-                    customerId: customer.id,
-                    employeeId: employee.id,
-                  }),
-                });
+                await apiRequest<{ ok: boolean }>(
+                  "/api/customer-password-resets",
+                  {
+                    method: "POST",
+                    body: JSON.stringify({
+                      customerId: customer.id,
+                      employeeId: employee.id,
+                    }),
+                  },
+                );
                 setResetSent(true);
               } catch (resetError) {
                 setError(
@@ -8982,9 +7855,7 @@ function BackendProfileSettings({
         <div className="profile-password-reset">
           <div>
             <strong>Passwort zurücksetzen</strong>
-            <p>
-              Wir senden einen einmalig verwendbaren Link an {user.email}.
-            </p>
+            <p>Wir senden einen einmalig verwendbaren Link an {user.email}.</p>
           </div>
           <button
             className="secondary-button"
@@ -9019,7 +7890,10 @@ function BackendProfileSettings({
           </button>
         </div>
         {message && (
-          <p className={`profile-settings-message is-${messageKind}`} role="status">
+          <p
+            className={`profile-settings-message is-${messageKind}`}
+            role="status"
+          >
             {message}
           </p>
         )}
@@ -9106,8 +7980,14 @@ function CustomerPasswordReset({ token }: { token: string }) {
               />
             </label>
             {message && <p className="login-error">{message}</p>}
-            <button className="primary-button" type="submit" disabled={submitting}>
-              {submitting ? "Passwort wird gespeichert …" : "Passwort speichern"}
+            <button
+              className="primary-button"
+              type="submit"
+              disabled={submitting}
+            >
+              {submitting
+                ? "Passwort wird gespeichert …"
+                : "Passwort speichern"}
             </button>
           </form>
         )}
@@ -9200,8 +8080,14 @@ function BackendPasswordReset({ token }: { token: string }) {
                 {message}
               </p>
             )}
-            <button className="primary-button" type="submit" disabled={submitting}>
-              {submitting ? "Passwort wird gespeichert …" : "Passwort speichern →"}
+            <button
+              className="primary-button"
+              type="submit"
+              disabled={submitting}
+            >
+              {submitting
+                ? "Passwort wird gespeichert …"
+                : "Passwort speichern →"}
             </button>
           </form>
         )}
@@ -9218,7 +8104,7 @@ function BackendPasswordReset({ token }: { token: string }) {
 function BackendLogin({
   onSubmit,
 }: {
-  onSubmit: (email: string, password: string) => boolean;
+  onSubmit: (email: string, password: string) => Promise<boolean>;
 }) {
   const [error, setError] = useState("");
   return (
@@ -9238,10 +8124,10 @@ function BackendLogin({
           Melde dich an, um Kunden, Artikel, Belege und Zugänge zu verwalten.
         </p>
         <form
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
-            const success = onSubmit(
+            const success = await onSubmit(
               String(data.get("email") || ""),
               String(data.get("password") || ""),
             );
@@ -9277,11 +8163,6 @@ function BackendLogin({
             Backend öffnen →
           </button>
         </form>
-        <p className="demo-login">
-          Lokale Vorschau: <strong>admin@printcenter.local</strong>
-          <br />
-          Passwort: <strong>printcenter</strong>
-        </p>
       </section>
       <div className="login-art" aria-hidden="true">
         <span />
@@ -9456,7 +8337,9 @@ function LegacySettingsView({
                     ] as WorkflowRecipient
                   }
                 >
-                  <option value="customer">Kunde / zuständiger Mitarbeiter</option>
+                  <option value="customer">
+                    Kunde / zuständiger Mitarbeiter
+                  </option>
                   <option value="supplier">Hinterlegter Lieferant</option>
                   <option value="system">Systemmail / Standardabsender</option>
                 </select>
@@ -9508,7 +8391,9 @@ function LegacySettingsView({
                 name="reorderPointRecipient"
                 defaultValue={workflow.reorderPointRecipient}
               >
-                <option value="customer">Kunde / zuständiger Mitarbeiter</option>
+                <option value="customer">
+                  Kunde / zuständiger Mitarbeiter
+                </option>
                 <option value="supplier">Hinterlegter Lieferant</option>
                 <option value="system">Systemmail / Standardabsender</option>
               </select>
@@ -9544,7 +8429,7 @@ function LegacySettingsView({
             </label>
             <small className="muted">
               Platzhalter: {"{company}"} {"{salutation}"} {"{firstName}"}{" "}
-              {"{lastName}"} {"{employee}"} {"{email}"} {"{password}"}{" "}
+              {"{lastName}"} {"{employee}"} {"{email}"} {"{resetUrl}"}{" "}
               {"{portalUrl}"}
             </small>
           </fieldset>
@@ -9593,8 +8478,7 @@ function LegacySettingsView({
               />
             </label>
             <small className="muted">
-              Platzhalter: {"{name}"} {"{email}"} {"{resetUrl}"}{" "}
-              {"{expiresIn}"}
+              Platzhalter: {"{name}"} {"{email}"} {"{resetUrl}"} {"{expiresIn}"}
             </small>
           </fieldset>
           <label>
@@ -9700,7 +8584,7 @@ const csvTemplates = {
     label: "Kunden",
     filename: "printcenter-kunden.csv",
     content:
-      "customer_number;name;salutation;first_name;last_name;main_email;phone;street;postal_code;city;country;markup_percent;employee_1_salutation;employee_1_first_name;employee_1_last_name;employee_1_email;employee_1_phone;employee_1_password;employee_1_mail_to_main;employee_2_salutation;employee_2_first_name;employee_2_last_name;employee_2_email;employee_2_phone;employee_2_password;employee_2_mail_to_main;employee_3_salutation;employee_3_first_name;employee_3_last_name;employee_3_email;employee_3_phone;employee_3_password;employee_3_mail_to_main\nK-10050;Muster AG;Frau;Erika;Muster;info@muster.ch;+41 44 000 00 00;Musterstrasse 1;8000;Zürich;Schweiz;12;Herr;Max;Muster;max@muster.ch;+41 79 000 00 00;Startpasswort;ja;Frau;Lina;Muster;lina@muster.ch;+41 79 000 00 01;Startpasswort;nein;;;;;;;",
+      "customer_number;name;salutation;first_name;last_name;main_email;phone;street;postal_code;city;country;markup_percent;employee_1_salutation;employee_1_first_name;employee_1_last_name;employee_1_email;employee_1_phone;employee_1_password;employee_1_mail_to_main;employee_2_salutation;employee_2_first_name;employee_2_last_name;employee_2_email;employee_2_phone;employee_2_password;employee_2_mail_to_main;employee_3_salutation;employee_3_first_name;employee_3_last_name;employee_3_email;employee_3_phone;employee_3_password;employee_3_mail_to_main\nK-10050;Muster AG;Frau;Erika;Muster;info@muster.ch;+41 44 000 00 00;Musterstrasse 1;8000;Zürich;Schweiz;12;Herr;Max;Muster;max@muster.ch;+41 79 000 00 00;;ja;Frau;Lina;Muster;lina@muster.ch;+41 79 000 00 01;;nein;;;;;;;",
   },
   suppliers: {
     label: "Lieferanten",
@@ -9749,9 +8633,9 @@ function SettingsView(props: SettingsProps) {
                   ? "Texte & Anhänge"
                   : item === "E-Mail-Einstellungen"
                     ? "Absender & SMTP"
-                  : item === "Import / Export"
-                    ? "Sicherung & Stammdaten"
-                    : "API & FTP/SFTP"}
+                    : item === "Import / Export"
+                      ? "Sicherung & Stammdaten"
+                      : "API & FTP/SFTP"}
             </small>
           </button>
         ))}
@@ -9881,6 +8765,7 @@ function ImportExportSettings({
       setMessage("Backup wurde geprüft. Daten werden gespeichert …");
       const nextState: PersistedState = {
         ...state,
+        revision: (await apiRequest<PersistedState>("/api/state")).revision,
         workflowSettings: {
           ...workflow,
           ...(state.workflowSettings ?? {}),
@@ -9896,7 +8781,7 @@ function ImportExportSettings({
           method: "PUT",
           body: JSON.stringify(parsed.integrationSettings),
         });
-      onStateImported(nextState);
+      onStateImported(await apiRequest<PersistedState>("/api/state"));
       setProgress(100);
       setMessageKind("success");
       setMessage(
@@ -9962,11 +8847,8 @@ function ImportExportSettings({
             ),
           ) + 1;
         for (const [rowIndex, row] of rows.entries()) {
-          const number =
-            row.customer_number || `K-${10000 + nextCustomerId}`;
-          let customer = state.customers.find(
-            (item) => item.number === number,
-          );
+          const number = row.customer_number || `K-${10000 + nextCustomerId}`;
+          let customer = state.customers.find((item) => item.number === number);
           let rowImported = 0;
           if (!customer && row.name) {
             customer = {
@@ -10002,12 +8884,8 @@ function ImportExportSettings({
               const email = String(row[`${prefix}email`] || "")
                 .trim()
                 .toLowerCase();
-              const firstName = String(
-                row[`${prefix}first_name`] || "",
-              ).trim();
-              const lastName = String(
-                row[`${prefix}last_name`] || "",
-              ).trim();
+              const firstName = String(row[`${prefix}first_name`] || "").trim();
+              const lastName = String(row[`${prefix}last_name`] || "").trim();
               const employeeName = [firstName, lastName]
                 .filter(Boolean)
                 .join(" ");
@@ -10036,7 +8914,7 @@ function ImportExportSettings({
                 email,
                 login: email,
                 phone: row[`${prefix}phone`] || "",
-                password: row[`${prefix}password`] || "portal",
+                password: row[`${prefix}password`] || "",
                 mailToMain: ["ja", "yes", "1", "true"].includes(
                   String(row[`${prefix}mail_to_main`] || "").toLowerCase(),
                 ),
@@ -10195,7 +9073,7 @@ function ImportExportSettings({
         method: "PUT",
         body: JSON.stringify(nextState),
       });
-      onStateImported(nextState);
+      onStateImported(await apiRequest<PersistedState>("/api/state"));
       setProgress(100);
       setMessageKind("success");
       setMessage(
@@ -10583,7 +9461,9 @@ function EmailSettingsPanel() {
       if (editingId === sender.id) resetForm();
       setMessage("Das Absenderprofil wurde gelöscht.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Löschen fehlgeschlagen.");
+      setMessage(
+        error instanceof Error ? error.message : "Löschen fehlgeschlagen.",
+      );
     } finally {
       setBusy(false);
     }
@@ -10602,7 +9482,9 @@ function EmailSettingsPanel() {
       setMessage(result.message);
     } catch (error) {
       setMessage(
-        error instanceof Error ? error.message : "Die Testmail ist fehlgeschlagen.",
+        error instanceof Error
+          ? error.message
+          : "Die Testmail ist fehlgeschlagen.",
       );
       await load().catch(() => undefined);
     } finally {
@@ -10630,8 +9512,7 @@ function EmailSettingsPanel() {
           </span>
           {!productionSecretConfigured && (
             <small>
-              Lokal ist ein automatisch erzeugter Schlüssel aktiv. Vor dem
-              Serverbetrieb EMAIL_ENCRYPTION_KEY als Server-Secret setzen.
+              Der serverseitige Schlüssel für den E-Mail-Versand fehlt.
             </small>
           )}
         </div>
@@ -10668,11 +9549,17 @@ function EmailSettingsPanel() {
             <dl className="email-connection-data">
               <div>
                 <dt>SMTP</dt>
-                <dd>{sender.smtpHost}:{sender.smtpPort}</dd>
+                <dd>
+                  {sender.smtpHost}:{sender.smtpPort}
+                </dd>
               </div>
               <div>
                 <dt>Sicherheit</dt>
-                <dd>{sender.security === "tls" ? "TLS" : sender.security.toUpperCase()}</dd>
+                <dd>
+                  {sender.security === "tls"
+                    ? "TLS"
+                    : sender.security.toUpperCase()}
+                </dd>
               </div>
               <div>
                 <dt>Benutzer</dt>
@@ -10711,10 +9598,18 @@ function EmailSettingsPanel() {
               </button>
             </div>
             <div className="email-card-actions">
-              <button className="text-button" type="button" onClick={() => startEditing(sender)}>
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => startEditing(sender)}
+              >
                 Bearbeiten
               </button>
-              <button className="danger-button" type="button" onClick={() => void remove(sender)}>
+              <button
+                className="danger-button"
+                type="button"
+                onClick={() => void remove(sender)}
+              >
                 Löschen
               </button>
             </div>
@@ -10725,8 +9620,14 @@ function EmailSettingsPanel() {
       <form className="panel email-sender-form" onSubmit={save}>
         <div className="panel-heading">
           <div>
-            <p className="eyebrow">{editingId ? "ABSENDER BEARBEITEN" : "NEUER ABSENDER"}</p>
-            <h2>{editingId ? "SMTP-Profil aktualisieren" : "SMTP-Profil verbinden"}</h2>
+            <p className="eyebrow">
+              {editingId ? "ABSENDER BEARBEITEN" : "NEUER ABSENDER"}
+            </p>
+            <h2>
+              {editingId
+                ? "SMTP-Profil aktualisieren"
+                : "SMTP-Profil verbinden"}
+            </h2>
           </div>
           {editingId && (
             <button className="text-button" type="button" onClick={resetForm}>
@@ -10742,11 +9643,15 @@ function EmailSettingsPanel() {
               <select
                 value={draft.provider}
                 onChange={(event) =>
-                  chooseProvider(event.target.value as keyof typeof emailProviderPresets)
+                  chooseProvider(
+                    event.target.value as keyof typeof emailProviderPresets,
+                  )
                 }
               >
                 {Object.entries(emailProviderPresets).map(([key, preset]) => (
-                  <option value={key} key={key}>{preset.label}</option>
+                  <option value={key} key={key}>
+                    {preset.label}
+                  </option>
                 ))}
               </select>
             </label>
@@ -10755,7 +9660,9 @@ function EmailSettingsPanel() {
               <input
                 required
                 value={draft.label}
-                onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+                onChange={(event) =>
+                  setDraft({ ...draft, label: event.target.value })
+                }
                 placeholder="z. B. Printcenter Verkauf"
               />
             </label>
@@ -10766,15 +9673,40 @@ function EmailSettingsPanel() {
           <div className="email-form-grid">
             <label>
               Absendername
-              <input required value={draft.fromName} onChange={(event) => setDraft({ ...draft, fromName: event.target.value })} />
+              <input
+                required
+                value={draft.fromName}
+                onChange={(event) =>
+                  setDraft({ ...draft, fromName: event.target.value })
+                }
+              />
             </label>
             <label>
               Absenderadresse
-              <input required type="email" value={draft.fromEmail} onChange={(event) => setDraft({ ...draft, fromEmail: event.target.value, username: draft.username || event.target.value })} placeholder="printcenter@firma.ch" />
+              <input
+                required
+                type="email"
+                value={draft.fromEmail}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    fromEmail: event.target.value,
+                    username: draft.username || event.target.value,
+                  })
+                }
+                placeholder="printcenter@firma.ch"
+              />
             </label>
             <label>
               Antwortadresse (optional)
-              <input type="email" value={draft.replyTo} onChange={(event) => setDraft({ ...draft, replyTo: event.target.value })} placeholder="antwort@firma.ch" />
+              <input
+                type="email"
+                value={draft.replyTo}
+                onChange={(event) =>
+                  setDraft({ ...draft, replyTo: event.target.value })
+                }
+                placeholder="antwort@firma.ch"
+              />
             </label>
           </div>
         </fieldset>
@@ -10783,33 +9715,73 @@ function EmailSettingsPanel() {
           <div className="email-form-grid email-form-grid--smtp">
             <label>
               SMTP-Host
-              <input required value={draft.smtpHost} onChange={(event) => setDraft({ ...draft, smtpHost: event.target.value })} placeholder="smtp.example.com" />
+              <input
+                required
+                value={draft.smtpHost}
+                onChange={(event) =>
+                  setDraft({ ...draft, smtpHost: event.target.value })
+                }
+                placeholder="smtp.example.com"
+              />
             </label>
             <label>
               Port
-              <input required type="number" min="1" max="65535" value={draft.smtpPort} onChange={(event) => setDraft({ ...draft, smtpPort: Number(event.target.value) })} />
+              <input
+                required
+                type="number"
+                min="1"
+                max="65535"
+                value={draft.smtpPort}
+                onChange={(event) =>
+                  setDraft({ ...draft, smtpPort: Number(event.target.value) })
+                }
+              />
             </label>
             <label>
               Verschlüsselung
-              <select value={draft.security} onChange={(event) => setDraft({ ...draft, security: event.target.value as EmailSecurity })}>
+              <select
+                value={draft.security}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    security: event.target.value as EmailSecurity,
+                  })
+                }
+              >
                 <option value="starttls">STARTTLS (empfohlen)</option>
                 <option value="tls">TLS / SSL</option>
-                <option value="none">Keine (unsicher)</option>
               </select>
             </label>
             <label>
               Benutzername
-              <input required value={draft.username} onChange={(event) => setDraft({ ...draft, username: event.target.value })} autoComplete="username" />
+              <input
+                required
+                value={draft.username}
+                onChange={(event) =>
+                  setDraft({ ...draft, username: event.target.value })
+                }
+                autoComplete="username"
+              />
             </label>
             <label>
               Passwort / App-Passwort
               <input
-                required={!editingId || !senders.find((item) => item.id === editingId)?.passwordConfigured}
+                required={
+                  !editingId ||
+                  !senders.find((item) => item.id === editingId)
+                    ?.passwordConfigured
+                }
                 type="password"
                 value={draft.password}
-                onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+                onChange={(event) =>
+                  setDraft({ ...draft, password: event.target.value })
+                }
                 autoComplete="new-password"
-                placeholder={editingId ? "Leer lassen = gespeichert behalten" : "SMTP- oder App-Passwort"}
+                placeholder={
+                  editingId
+                    ? "Leer lassen = gespeichert behalten"
+                    : "SMTP- oder App-Passwort"
+                }
               />
             </label>
           </div>
@@ -10823,20 +9795,42 @@ function EmailSettingsPanel() {
         </fieldset>
         <div className="email-form-options">
           <label className="check-row">
-            <input type="checkbox" checked={draft.active} onChange={(event) => setDraft({ ...draft, active: event.target.checked })} />
+            <input
+              type="checkbox"
+              checked={draft.active}
+              onChange={(event) =>
+                setDraft({ ...draft, active: event.target.checked })
+              }
+            />
             Profil aktiv
           </label>
           <label className="check-row">
-            <input type="checkbox" checked={draft.isDefault} onChange={(event) => setDraft({ ...draft, isDefault: event.target.checked })} />
+            <input
+              type="checkbox"
+              checked={draft.isDefault}
+              onChange={(event) =>
+                setDraft({ ...draft, isDefault: event.target.checked })
+              }
+            />
             Als Standardabsender verwenden
           </label>
         </div>
         <div className="form-actions-wide">
           <button className="primary-button" type="submit" disabled={busy}>
-            {busy ? "Wird gespeichert …" : editingId ? "Änderungen speichern" : "Absender speichern"}
+            {busy
+              ? "Wird gespeichert …"
+              : editingId
+                ? "Änderungen speichern"
+                : "Absender speichern"}
           </button>
           {editingId && (
-            <button className="secondary-button" type="button" onClick={resetForm}>Abbrechen</button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={resetForm}
+            >
+              Abbrechen
+            </button>
           )}
         </div>
       </form>
@@ -11077,7 +10071,7 @@ function IntegrationSettingsPanel() {
           <div>
             <strong>CSV-Datenmapping</strong>
             <span>
-              {settings.sftpCsvMappings.length} Zuordnungen · Importziel {" "}
+              {settings.sftpCsvMappings.length} Zuordnungen · Importziel{" "}
               {settings.sftpCsvEntity === "customers"
                 ? "Kunden"
                 : settings.sftpCsvEntity === "suppliers"
@@ -11176,7 +10170,11 @@ function SftpCsvMappingDialog({
               onChange={(event) => {
                 const entity = event.target
                   .value as IntegrationSettings["sftpCsvEntity"];
-                onChange({ ...settings, sftpCsvEntity: entity, sftpCsvMappings: [] });
+                onChange({
+                  ...settings,
+                  sftpCsvEntity: entity,
+                  sftpCsvMappings: [],
+                });
               }}
             >
               <option value="customers">Kunden</option>
@@ -11206,7 +10204,10 @@ function SftpCsvMappingDialog({
               type="checkbox"
               checked={settings.sftpCsvHasHeader}
               onChange={(event) =>
-                onChange({ ...settings, sftpCsvHasHeader: event.target.checked })
+                onChange({
+                  ...settings,
+                  sftpCsvHasHeader: event.target.checked,
+                })
               }
             />
             Erste Zeile enthält Spaltennamen
@@ -11219,13 +10220,19 @@ function SftpCsvMappingDialog({
             <span />
           </div>
           {settings.sftpCsvMappings.map((mapping, index) => (
-            <div className="sftp-mapping-row" key={`${index}-${mapping.targetField}`}>
+            <div
+              className="sftp-mapping-row"
+              key={`${index}-${mapping.targetField}`}
+            >
               <input
                 aria-label={`CSV-Spalte ${index + 1}`}
                 value={mapping.csvColumn}
                 onChange={(event) => {
                   const mappings = [...settings.sftpCsvMappings];
-                  mappings[index] = { ...mapping, csvColumn: event.target.value };
+                  mappings[index] = {
+                    ...mapping,
+                    csvColumn: event.target.value,
+                  };
                   onChange({ ...settings, sftpCsvMappings: mappings });
                 }}
                 placeholder="z. B. article_no"
@@ -11235,7 +10242,10 @@ function SftpCsvMappingDialog({
                 value={mapping.targetField}
                 onChange={(event) => {
                   const mappings = [...settings.sftpCsvMappings];
-                  mappings[index] = { ...mapping, targetField: event.target.value };
+                  mappings[index] = {
+                    ...mapping,
+                    targetField: event.target.value,
+                  };
                   onChange({ ...settings, sftpCsvMappings: mappings });
                 }}
               >

@@ -12,6 +12,7 @@ interface Env {
   DB: D1Database;
   FILES: R2Bucket;
   EMAIL_ENCRYPTION_KEY?: string;
+  PRINTCENTER_OWNER_EMAIL?: string;
   PUBLIC_APP_ORIGIN?: string;
   IMAGES: {
     input(stream: ReadableStream): {
@@ -56,7 +57,6 @@ type DirectoryEmployeeRow = {
   email: string;
   phone: string | null;
   login: string;
-  password_hash: string;
   mail_to_main: number;
 };
 type DirectorySupplierRow = {
@@ -140,7 +140,7 @@ type StateDocumentItem = {
   printFileUrl?: string;
   supplierGzd?: string;
   supplierGzdUrl?: string;
-  gzdStatus?: string;
+  gzdStatus?: "Freigegeben" | "In Prüfung" | "Abgelehnt";
   offerOptions?: Array<{
     quantity: number;
     unitPrice: number;
@@ -186,7 +186,7 @@ type StateDocument = {
   supplierGzd?: string;
   supplierGzdUrl?: string;
   supplierNote?: string;
-  gzdStatus?: string;
+  gzdStatus?: "Freigegeben" | "In Prüfung" | "Abgelehnt";
   offerOptions?: Array<{
     quantity: number;
     unitPrice: number;
@@ -234,6 +234,7 @@ type StateWorkflow = {
   attachConfirmationGzd: boolean;
 };
 type FullState = {
+  revision?: string;
   customers: StateCustomer[];
   suppliers: StateSupplier[];
   groups: string[];
@@ -249,8 +250,7 @@ const json = (data: unknown, init?: ResponseInit) =>
 function publicAppOrigin(env: Env, url: URL) {
   try {
     const configured = new URL(env.PUBLIC_APP_ORIGIN || url.origin);
-    if (configured.protocol === "http:" || configured.protocol === "https:")
-      return configured.origin;
+    if (configured.protocol === "https:") return configured.origin;
   } catch {
     // Eine ungültige Konfiguration fällt sicher auf den Worker-Ursprung zurück.
   }
@@ -260,273 +260,13 @@ function publicAppOrigin(env: Env, url: URL) {
 function requestOrigins(request: Request, url: URL, env: Env) {
   const origins = new Set([url.origin]);
   origins.add(publicAppOrigin(env, url));
-  const forwardedHost = request.headers
-    .get("X-Forwarded-Host")
-    ?.split(",")[0]
-    .trim();
-  const forwardedProto = request.headers
-    .get("X-Forwarded-Proto")
-    ?.split(",")[0]
-    .trim()
-    .toLowerCase();
-  if (
-    forwardedHost &&
-    /^(?:https?)$/.test(forwardedProto || "") &&
-    /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d{1,5})?$/i.test(
-      forwardedHost,
-    )
-  )
-    origins.add(`${forwardedProto}://${forwardedHost}`);
   return origins;
 }
 
 const sameOriginRequest = (request: Request, url: URL, env: Env) => {
   const origin = request.headers.get("Origin");
-  return !origin || requestOrigins(request, url, env).has(origin);
+  return origin === url.origin;
 };
-
-async function ensureDirectorySchema(db: D1Database) {
-  await db.batch([
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_number TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact_name TEXT, contact_salutation TEXT, contact_first_name TEXT, contact_last_name TEXT, email TEXT, phone TEXT, street TEXT, postal_code TEXT, city TEXT, country TEXT NOT NULL DEFAULT 'Schweiz', markup_percent REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS customer_employees (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL REFERENCES customers(id), name TEXT NOT NULL, salutation TEXT, first_name TEXT, last_name TEXT, email TEXT NOT NULL UNIQUE, phone TEXT, login TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, mail_to_main INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS supplier_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_number TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact_name TEXT, email TEXT, phone TEXT, group_id INTEGER REFERENCES supplier_groups(id) ON DELETE SET NULL)",
-    ),
-  ]);
-  await ensureColumn(db, "customers", "contact_salutation", "TEXT");
-  await ensureColumn(db, "customers", "contact_first_name", "TEXT");
-  await ensureColumn(db, "customers", "contact_last_name", "TEXT");
-  await ensureColumn(db, "customer_employees", "salutation", "TEXT");
-  await ensureColumn(db, "customer_employees", "first_name", "TEXT");
-  await ensureColumn(db, "customer_employees", "last_name", "TEXT");
-  const marker = await db
-    .prepare("SELECT value FROM app_meta WHERE key = ?")
-    .bind("directory_seeded")
-    .first<{ value: string }>();
-  if (marker) return;
-  const counts = await db
-    .prepare(
-      "SELECT (SELECT COUNT(*) FROM customers) + (SELECT COUNT(*) FROM suppliers) AS total",
-    )
-    .first<{ total: number }>();
-  if (!counts?.total) {
-    await db.batch([
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO supplier_groups (id, name) VALUES (?, ?)",
-        )
-        .bind(1, "Papier"),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO supplier_groups (id, name) VALUES (?, ?)",
-        )
-        .bind(2, "Veredelung"),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO supplier_groups (id, name) VALUES (?, ?)",
-        )
-        .bind(3, "Weiterverarbeitung"),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customers (id, customer_number, name, email, phone, street, postal_code, city, country, markup_percent, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          1,
-          "K-10024",
-          "Studio Nord GmbH",
-          "hello@studionord.ch",
-          "+41 44 211 08 60",
-          "Nordstrasse 24",
-          "8006",
-          "Zürich",
-          "Schweiz",
-          12,
-          "active",
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customers (id, customer_number, name, email, phone, street, postal_code, city, country, markup_percent, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          2,
-          "K-10031",
-          "Café Cobalt",
-          "hallo@cafecobalt.ch",
-          "+41 44 330 41 10",
-          "Cobaltweg 8",
-          "8005",
-          "Zürich",
-          "Schweiz",
-          18,
-          "active",
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customers (id, customer_number, name, email, phone, street, postal_code, city, country, markup_percent, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          3,
-          "K-10037",
-          "Atelier Riedel",
-          "mail@atelier-riedel.ch",
-          "+41 61 690 18 08",
-          "Werkhofstrasse 17",
-          "4058",
-          "Basel",
-          "Schweiz",
-          10,
-          "active",
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customer_employees (id, customer_id, name, email, phone, login, password_hash, mail_to_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          11,
-          1,
-          "Mara Vogt",
-          "mara.vogt@studionord.ch",
-          "+41 79 610 22 14",
-          "mara.vogt@studionord.ch",
-          "portal",
-          1,
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customer_employees (id, customer_id, name, email, phone, login, password_hash, mail_to_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          12,
-          1,
-          "Jonas Lenz",
-          "jonas.lenz@studionord.ch",
-          "+41 79 820 09 11",
-          "jonas.lenz@studionord.ch",
-          "portal",
-          0,
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customer_employees (id, customer_id, name, email, phone, login, password_hash, mail_to_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          21,
-          2,
-          "Lina Ziegler",
-          "lina@cafecobalt.ch",
-          "+41 78 920 05 16",
-          "lina@cafecobalt.ch",
-          "portal",
-          1,
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customer_employees (id, customer_id, name, email, phone, login, password_hash, mail_to_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          22,
-          2,
-          "Noel Marti",
-          "noel@cafecobalt.ch",
-          "+41 76 880 14 70",
-          "noel@cafecobalt.ch",
-          "portal",
-          0,
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO customer_employees (id, customer_id, name, email, phone, login, password_hash, mail_to_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          31,
-          3,
-          "Nils Riedel",
-          "nils@atelier-riedel.ch",
-          "+41 79 777 28 19",
-          "nils@atelier-riedel.ch",
-          "portal",
-          1,
-        ),
-      db.prepare(
-        "UPDATE customers SET contact_salutation = 'Frau', contact_first_name = 'Mara', contact_last_name = 'Vogt' WHERE id = 1",
-      ),
-      db.prepare(
-        "UPDATE customers SET contact_salutation = 'Frau', contact_first_name = 'Lina', contact_last_name = 'Ziegler' WHERE id = 2",
-      ),
-      db.prepare(
-        "UPDATE customers SET contact_salutation = 'Herr', contact_first_name = 'Nils', contact_last_name = 'Riedel' WHERE id = 3",
-      ),
-      db.prepare(
-        "UPDATE customer_employees SET salutation = 'Frau', first_name = 'Mara', last_name = 'Vogt' WHERE id = 11",
-      ),
-      db.prepare(
-        "UPDATE customer_employees SET salutation = 'Herr', first_name = 'Jonas', last_name = 'Lenz' WHERE id = 12",
-      ),
-      db.prepare(
-        "UPDATE customer_employees SET salutation = 'Frau', first_name = 'Lina', last_name = 'Ziegler' WHERE id = 21",
-      ),
-      db.prepare(
-        "UPDATE customer_employees SET salutation = 'Divers', first_name = 'Noel', last_name = 'Marti' WHERE id = 22",
-      ),
-      db.prepare(
-        "UPDATE customer_employees SET salutation = 'Herr', first_name = 'Nils', last_name = 'Riedel' WHERE id = 31",
-      ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO suppliers (id, supplier_number, name, contact_name, email, phone, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          1,
-          "L-2011",
-          "Papierwerk Süd",
-          "Julia Keller",
-          "jkeller@papierwerk-sued.de",
-          "+49 761 441 63 10",
-          1,
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO suppliers (id, supplier_number, name, contact_name, email, phone, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          2,
-          "L-2034",
-          "Farbwerk AG",
-          "Andreas Haas",
-          "a.haas@farbwerk.ch",
-          "+41 71 811 24 81",
-          2,
-        ),
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO suppliers (id, supplier_number, name, contact_name, email, phone, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          3,
-          "L-2052",
-          "Die Buchbinderei",
-          "Sarah Winter",
-          "s.winter@buchbinderei.ch",
-          "+41 44 770 15 00",
-          3,
-        ),
-    ]);
-  }
-  await db
-    .prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)")
-    .bind("directory_seeded", "1")
-    .run();
-}
 
 async function tableExists(db: D1Database, name: string) {
   return Boolean(
@@ -539,27 +279,6 @@ async function tableExists(db: D1Database, name: string) {
   );
 }
 
-async function ensureColumn(
-  db: D1Database,
-  table: string,
-  column: string,
-  definition: string,
-) {
-  if (
-    !/^[a-z_][a-z0-9_]*$/.test(table) ||
-    !/^[a-z_][a-z0-9_]*$/.test(column) ||
-    !/^[A-Za-z0-9_ '[\]().*;,-]+$/.test(definition)
-  )
-    throw new Error("Invalid schema identifier");
-  const columns = await db
-    .prepare(`PRAGMA table_info(${table})`)
-    .all<{ name: string }>();
-  if (!columns.results.some((item) => item.name === column))
-    await db
-      .prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
-      .run();
-}
-
 async function readDirectory(db: D1Database) {
   const [customerRows, employeeRows, supplierRows, groupRows] =
     await Promise.all([
@@ -570,7 +289,7 @@ async function readDirectory(db: D1Database) {
         .all<DirectoryCustomerRow>(),
       db
         .prepare(
-          "SELECT id, customer_id, name, salutation, first_name, last_name, email, phone, login, password_hash, mail_to_main FROM customer_employees WHERE active = 1 ORDER BY name",
+          "SELECT id, customer_id, name, salutation, first_name, last_name, email, phone, login, mail_to_main FROM customer_employees WHERE active = 1 ORDER BY name",
         )
         .all<DirectoryEmployeeRow>(),
       db
@@ -616,7 +335,6 @@ async function readDirectory(db: D1Database) {
           email: employee.email,
           phone: employee.phone ?? "",
           login: employee.login,
-          password: employee.password_hash,
           mailToMain: Boolean(employee.mail_to_main),
         }),
       ),
@@ -660,213 +378,6 @@ async function resolveGroupId(db: D1Database, name: string) {
         .first<{ id: number }>()
     )?.id ?? null
   );
-}
-
-async function ensureFullSchema(db: D1Database) {
-  await ensureDirectorySchema(db);
-  await db.batch([
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS articles (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL UNIQUE, designation_1 TEXT NOT NULL, designation_2 TEXT NOT NULL DEFAULT '', customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL, supplier_group_id INTEGER REFERENCES supplier_groups(id) ON DELETE SET NULL, stock INTEGER NOT NULL DEFAULT 0, reorder_point INTEGER NOT NULL DEFAULT 0, unit_price REAL NOT NULL DEFAULT 0, stock_history_json TEXT NOT NULL DEFAULT '[]', print_file_key TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS customer_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS gzd_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE, file_name TEXT NOT NULL, object_key TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS stock_events (id INTEGER PRIMARY KEY AUTOINCREMENT, article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE, occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, change INTEGER NOT NULL, stock_after INTEGER NOT NULL, reason TEXT NOT NULL)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'requested', customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, customer_employee_id INTEGER REFERENCES customer_employees(id) ON DELETE SET NULL, article_id INTEGER REFERENCES articles(id) ON DELETE SET NULL, supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL, supplier_group_id INTEGER REFERENCES supplier_groups(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY AUTOINCREMENT, document_number TEXT NOT NULL UNIQUE, type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, customer_employee_id INTEGER REFERENCES customer_employees(id) ON DELETE SET NULL, supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL, subtotal REAL NOT NULL DEFAULT 0, markup_percent REAL NOT NULL DEFAULT 0, markup_amount REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, issued_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, supplier_token TEXT, delivery_date TEXT, supplier_lead_time TEXT, supplier_delivery_date TEXT, supplier_delivery_note TEXT, supplier_reference TEXT, binding_delivery_confirmation_due TEXT, requested_quantities_json TEXT NOT NULL DEFAULT '[]', note TEXT, request_text TEXT, document_text TEXT, supplier_note TEXT, attach_document INTEGER NOT NULL DEFAULT 1, attach_gzd INTEGER NOT NULL DEFAULT 1, print_file_key TEXT, supplier_gzd_key TEXT, gzd_status TEXT, pdf_object_key TEXT, payload TEXT NOT NULL DEFAULT '{}')",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS document_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE, article_id INTEGER REFERENCES articles(id) ON DELETE SET NULL, title TEXT NOT NULL, quantity INTEGER NOT NULL, unit_price REAL NOT NULL, line_total REAL NOT NULL)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS document_offer_options (id INTEGER PRIMARY KEY AUTOINCREMENT, document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE, quantity INTEGER NOT NULL, supplier_unit_price REAL NOT NULL, supplier_total REAL NOT NULL, UNIQUE(document_id, quantity))",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS document_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE, kind TEXT NOT NULL, file_name TEXT NOT NULL, object_key TEXT NOT NULL UNIQUE, uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS backend_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, role TEXT NOT NULL DEFAULT 'operator', password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS workflow_settings (id INTEGER PRIMARY KEY AUTOINCREMENT, request_template TEXT NOT NULL, offer_template TEXT NOT NULL, order_template TEXT NOT NULL, confirmation_template TEXT NOT NULL, reorder_point_subject TEXT, reorder_point_template TEXT, request_recipient TEXT NOT NULL DEFAULT 'supplier', offer_recipient TEXT NOT NULL DEFAULT 'customer', order_recipient TEXT NOT NULL DEFAULT 'system', confirmation_recipient TEXT NOT NULL DEFAULT 'customer', reorder_point_recipient TEXT NOT NULL DEFAULT 'customer', employee_login_subject TEXT NOT NULL DEFAULT 'Ihr Zugang zum Printcenter von {company}', employee_login_template TEXT NOT NULL DEFAULT 'Guten Tag {salutation} {lastName},\\n\\nIhr persönlicher Zugang zum Kundenportal von {company} ist eingerichtet.\\n\\nPortal: {portalUrl}\\nLogin: {email}\\nPasswort: {password}\\n\\nBitte bewahren Sie diese Zugangsdaten sicher auf.\\n\\nFreundliche Grüsse\\nPrintcenter', backend_password_reset_subject TEXT NOT NULL DEFAULT 'Passwort für Printcenter zurücksetzen', backend_password_reset_template TEXT NOT NULL DEFAULT 'Guten Tag {name},\\n\\nüber den folgenden Link können Sie Ihr Passwort für das Printcenter-Backend neu setzen:\\n\\n{resetUrl}\\n\\nDer Link ist {expiresIn} gültig und kann nur einmal verwendet werden. Falls Sie diese Änderung nicht angefordert haben, können Sie diese E-Mail ignorieren.\\n\\nFreundliche Grüsse\\nPrintcenter', supplier_offer_subject TEXT NOT NULL, offer_email TEXT NOT NULL, order_email TEXT NOT NULL, attach_request_document INTEGER NOT NULL DEFAULT 1, attach_request_gzd INTEGER NOT NULL DEFAULT 1, attach_offer_document INTEGER NOT NULL DEFAULT 1, attach_offer_gzd INTEGER NOT NULL DEFAULT 1, attach_order_document INTEGER NOT NULL DEFAULT 1, attach_order_gzd INTEGER NOT NULL DEFAULT 1, attach_confirmation_document INTEGER NOT NULL DEFAULT 1, attach_confirmation_gzd INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS integration_settings (id INTEGER PRIMARY KEY, navision_endpoint TEXT NOT NULL DEFAULT '', navision_tenant TEXT NOT NULL DEFAULT '', api_base_url TEXT NOT NULL DEFAULT '', api_client_id TEXT NOT NULL DEFAULT '', ftp_protocol TEXT NOT NULL DEFAULT 'SFTP', ftp_host TEXT NOT NULL DEFAULT '', ftp_port TEXT NOT NULL DEFAULT '22', ftp_username TEXT NOT NULL DEFAULT '', ftp_directory TEXT NOT NULL DEFAULT '/printcenter', sftp_pull_interval_minutes INTEGER NOT NULL DEFAULT 60, sftp_csv_entity TEXT NOT NULL DEFAULT 'articles', sftp_csv_delimiter TEXT NOT NULL DEFAULT ';', sftp_csv_has_header INTEGER NOT NULL DEFAULT 1, sftp_csv_file_pattern TEXT NOT NULL DEFAULT '*.csv', sftp_csv_mapping_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS email_sender_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'custom', from_name TEXT NOT NULL, from_email TEXT NOT NULL, reply_to TEXT NOT NULL DEFAULT '', smtp_host TEXT NOT NULL, smtp_port INTEGER NOT NULL DEFAULT 587, security TEXT NOT NULL DEFAULT 'starttls', username TEXT NOT NULL, password_ciphertext TEXT, active INTEGER NOT NULL DEFAULT 1, is_default INTEGER NOT NULL DEFAULT 0, last_tested_at TEXT, last_test_status TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE TABLE IF NOT EXISTS navision_sync_log (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', external_reference TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_articles_customer_id ON articles(customer_id)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_articles_supplier_id ON articles(supplier_id)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_gzd_templates_article_id_uploaded_at ON gzd_templates(article_id, uploaded_at)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_stock_events_article_id_occurred_at ON stock_events(article_id, occurred_at)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_projects_customer_id_status ON projects(customer_id, status)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_projects_article_id ON projects(article_id)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_documents_type_status ON documents(type, status)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_documents_customer_id_issued_at ON documents(customer_id, issued_at)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_documents_project_id ON documents(project_id)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_document_lines_document_id ON document_lines(document_id)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_document_offer_options_document_id ON document_offer_options(document_id)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_document_attachments_document_id_kind ON document_attachments(document_id, kind)",
-    ),
-    db.prepare(
-      "CREATE INDEX IF NOT EXISTS idx_email_sender_profiles_active_default ON email_sender_profiles(active, is_default)",
-    ),
-  ]);
-  const documentColumns: Array<[string, string]> = [
-    ["supplier_lead_time", "TEXT"],
-    ["supplier_delivery_date", "TEXT"],
-    ["supplier_delivery_note", "TEXT"],
-    ["supplier_reference", "TEXT"],
-    ["binding_delivery_confirmation_due", "TEXT"],
-    ["requested_quantities_json", "TEXT NOT NULL DEFAULT '[]'"],
-    ["request_text", "TEXT"],
-    ["document_text", "TEXT"],
-    ["supplier_note", "TEXT"],
-    ["gzd_status", "TEXT"],
-    ["attach_document", "INTEGER NOT NULL DEFAULT 1"],
-    ["attach_gzd", "INTEGER NOT NULL DEFAULT 1"],
-  ];
-  for (const [column, definition] of documentColumns)
-    await ensureColumn(db, "documents", column, definition);
-  const articleColumns = await db
-    .prepare("PRAGMA table_info(articles)")
-    .all<{ name: string }>();
-  const hasLegacyArticleName = articleColumns.results.some(
-    (column) => column.name === "name",
-  );
-  await ensureColumn(
-    db,
-    "articles",
-    "designation_1",
-    "TEXT NOT NULL DEFAULT ''",
-  );
-  await ensureColumn(
-    db,
-    "articles",
-    "designation_2",
-    "TEXT NOT NULL DEFAULT ''",
-  );
-  if (hasLegacyArticleName)
-    await db
-      .prepare(
-        "UPDATE articles SET designation_1 = name WHERE designation_1 = ''",
-      )
-      .run();
-  await ensureColumn(
-    db,
-    "workflow_settings",
-    "employee_login_subject",
-    "TEXT",
-  );
-  await ensureColumn(
-    db,
-    "workflow_settings",
-    "employee_login_template",
-    "TEXT",
-  );
-  await ensureColumn(
-    db,
-    "workflow_settings",
-    "customer_password_reset_subject",
-    "TEXT",
-  );
-  await ensureColumn(
-    db,
-    "workflow_settings",
-    "customer_password_reset_template",
-    "TEXT",
-  );
-  await ensureColumn(
-    db,
-    "workflow_settings",
-    "backend_password_reset_subject",
-    "TEXT",
-  );
-  await ensureColumn(
-    db,
-    "workflow_settings",
-    "backend_password_reset_template",
-    "TEXT",
-  );
-  await ensureColumn(db, "workflow_settings", "reorder_point_subject", "TEXT");
-  await ensureColumn(db, "workflow_settings", "reorder_point_template", "TEXT");
-  await ensureColumn(db, "workflow_settings", "request_recipient", "TEXT NOT NULL DEFAULT 'supplier'");
-  await ensureColumn(db, "workflow_settings", "offer_recipient", "TEXT NOT NULL DEFAULT 'customer'");
-  await ensureColumn(db, "workflow_settings", "order_recipient", "TEXT NOT NULL DEFAULT 'system'");
-  await ensureColumn(db, "workflow_settings", "confirmation_recipient", "TEXT NOT NULL DEFAULT 'customer'");
-  await ensureColumn(db, "workflow_settings", "reorder_point_recipient", "TEXT NOT NULL DEFAULT 'customer'");
-  await ensureColumn(
-    db,
-    "integration_settings",
-    "sftp_pull_interval_minutes",
-    "INTEGER NOT NULL DEFAULT 60",
-  );
-  await ensureColumn(
-    db,
-    "integration_settings",
-    "sftp_csv_entity",
-    "TEXT NOT NULL DEFAULT 'articles'",
-  );
-  await ensureColumn(
-    db,
-    "integration_settings",
-    "sftp_csv_delimiter",
-    "TEXT NOT NULL DEFAULT ';'",
-  );
-  await ensureColumn(
-    db,
-    "integration_settings",
-    "sftp_csv_has_header",
-    "INTEGER NOT NULL DEFAULT 1",
-  );
-  await ensureColumn(
-    db,
-    "integration_settings",
-    "sftp_csv_file_pattern",
-    "TEXT NOT NULL DEFAULT '*.csv'",
-  );
-  await ensureColumn(
-    db,
-    "integration_settings",
-    "sftp_csv_mapping_json",
-    "TEXT NOT NULL DEFAULT '[]'",
-  );
-  await db.prepare("PRAGMA optimize").run();
 }
 
 const parseJson = <T>(value: string | null | undefined, fallback: T): T => {
@@ -914,7 +425,8 @@ const base64ToBytes = (value: string) => {
 };
 const utf8Base64 = (value: string) =>
   bytesToBase64(new TextEncoder().encode(value));
-const wrapBase64 = (value: string) => value.match(/.{1,76}/g)?.join("\r\n") ?? "";
+const wrapBase64 = (value: string) =>
+  value.match(/.{1,76}/g)?.join("\r\n") ?? "";
 const safeMailHeader = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 const safeAttachmentName = (value: string) =>
   value
@@ -930,18 +442,7 @@ const safeContentType = (value: string) =>
 
 async function emailEncryptionSecret(env: Env, db: D1Database) {
   if (env.EMAIL_ENCRYPTION_KEY?.trim()) return env.EMAIL_ENCRYPTION_KEY.trim();
-  const stored = await db
-    .prepare("SELECT value FROM app_meta WHERE key = 'email_encryption_key'")
-    .first<{ value: string }>();
-  if (stored?.value) return stored.value;
-  const generated = bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
-  await db
-    .prepare(
-      "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('email_encryption_key', ?)",
-    )
-    .bind(generated)
-    .run();
-  return generated;
+  throw new Error("EMAIL_ENCRYPTION_KEY fehlt.");
 }
 
 async function emailEncryptionKey(env: Env, db: D1Database) {
@@ -1006,7 +507,6 @@ const publicEmailSender = (row: EmailSenderRow) => ({
 });
 
 async function readEmailSenders(db: D1Database) {
-  await ensureFullSchema(db);
   const rows = await db
     .prepare(
       "SELECT * FROM email_sender_profiles ORDER BY is_default DESC, active DESC, label COLLATE NOCASE",
@@ -1037,12 +537,16 @@ function validateEmailSenderBody(body: Record<string, unknown>) {
   const fromName = String(body.fromName || "").trim();
   const fromEmail = String(body.fromEmail || "").trim();
   const replyTo = String(body.replyTo || "").trim();
-  const smtpHost = String(body.smtpHost || "").trim().toLowerCase();
+  const smtpHost = String(body.smtpHost || "")
+    .trim()
+    .toLowerCase();
   const smtpPort = Number(body.smtpPort);
   const username = String(body.username || "").trim();
   const security = String(body.security || "starttls") as EmailSecurity;
   if (!label || !fromName || !username)
-    throw new Error("Profilname, Absendername und Benutzername sind Pflichtfelder.");
+    throw new Error(
+      "Profilname, Absendername und Benutzername sind Pflichtfelder.",
+    );
   if (!validEmail(fromEmail) || (replyTo && !validEmail(replyTo)))
     throw new Error("Bitte gültige Absender- und Antwortadressen eingeben.");
   if (!validSmtpHost(smtpHost))
@@ -1050,8 +554,10 @@ function validateEmailSenderBody(body: Record<string, unknown>) {
   if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535)
     throw new Error("Der SMTP-Port ist ungültig.");
   if (smtpPort === 25)
-    throw new Error("SMTP-Port 25 ist nicht verfügbar. Bitte 465, 587 oder 2525 verwenden.");
-  if (!(["tls", "starttls", "none"] as string[]).includes(security))
+    throw new Error(
+      "SMTP-Port 25 ist nicht verfügbar. Bitte 465, 587 oder 2525 verwenden.",
+    );
+  if (!["tls", "starttls"].includes(security))
     throw new Error("Die gewählte SMTP-Verschlüsselung ist ungültig.");
   return {
     label,
@@ -1076,13 +582,20 @@ async function sendSmtpMessage(
   body: string,
   attachments: EmailAttachment[] = [],
 ) {
+  if (!["tls", "starttls"].includes(profile.security))
+    throw new Error("TLS erforderlich");
   if (!validEmail(recipient))
     throw new Error("Bitte eine gültige Empfängeradresse eingeben.");
   const attachmentBytes = attachments.reduce(
-    (total, attachment) => total + Math.ceil((attachment.contentBase64.length * 3) / 4),
+    (total, attachment) =>
+      total + Math.ceil((attachment.contentBase64.length * 3) / 4),
     0,
   );
-  if (attachments.some((attachment) => attachment.contentBase64.length > 11_200_000))
+  if (
+    attachments.some(
+      (attachment) => attachment.contentBase64.length > 11_200_000,
+    )
+  )
     throw new Error("Ein E-Mail-Anhang ist grösser als 8 MB.");
   if (attachmentBytes > 12_000_000)
     throw new Error("Die E-Mail-Anhänge sind zusammen grösser als 12 MB.");
@@ -1119,10 +632,14 @@ async function sendSmtpMessage(
       const result = await Promise.race([
         reader.read(),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Zeitüberschreitung beim SMTP-Server.")), 15000),
+          setTimeout(
+            () => reject(new Error("Zeitüberschreitung beim SMTP-Server.")),
+            15000,
+          ),
         ),
       ]);
-      if (result.done) throw new Error("Der SMTP-Server hat die Verbindung beendet.");
+      if (result.done)
+        throw new Error("Der SMTP-Server hat die Verbindung beendet.");
       pending += decoder.decode(result.value, { stream: true });
     }
   };
@@ -1130,10 +647,13 @@ async function sendSmtpMessage(
     const response = await readResponse();
     const code = Number(response.slice(0, 3));
     if (!codes.includes(code))
-      throw new Error(`SMTP ${code || "Fehler"}: ${response.replace(/\n/g, " · ").slice(0, 240)}`);
+      throw new Error(
+        `SMTP ${code || "Fehler"}: ${response.replace(/\n/g, " · ").slice(0, 240)}`,
+      );
     return response;
   };
-  const writeLine = (value: string) => writer.write(encoder.encode(`${value}\r\n`));
+  const writeLine = (value: string) =>
+    writer.write(encoder.encode(`${value}\r\n`));
   try {
     await expect([220]);
     await writeLine("EHLO printcenter.local");
@@ -1209,7 +729,9 @@ async function sendSmtpMessage(
         ...parts,
       ].join("\r\n");
     }
-    await writer.write(encoder.encode(`${message.replace(/^\./gm, "..")}\r\n.\r\n`));
+    await writer.write(
+      encoder.encode(`${message.replace(/^\./gm, "..")}\r\n.\r\n`),
+    );
     await expect([250]);
     await writeLine("QUIT");
     await expect([221]);
@@ -1251,7 +773,6 @@ async function sendRequestEmails(
   if (!sameOriginRequest(request, url, env))
     return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
 
-  await ensureFullSchema(db);
   const customerId = Number(body.customerId);
   const employeeId = Number(body.employeeId);
   const articleId = Number(body.articleId);
@@ -1259,7 +780,9 @@ async function sendRequestEmails(
   const requestNumber = safeMailHeader(String(body.number || ""));
   const supplierToken = safeMailHeader(String(body.supplierToken || ""));
   const deliveryDate = String(body.deliveryDate || "").trim();
-  const note = String(body.note || "").trim().slice(0, 5000);
+  const note = String(body.note || "")
+    .trim()
+    .slice(0, 5000);
   const quantities = (Array.isArray(body.quantities) ? body.quantities : [])
     .map(Number)
     .filter((quantity) => Number.isInteger(quantity) && quantity > 0)
@@ -1271,7 +794,7 @@ async function sendRequestEmails(
     !Number.isInteger(projectId) ||
     projectId <= 0 ||
     !/^AF-\d{4}-\d{3,}$/.test(requestNumber) ||
-    !/^SUP-\d{6,}$/.test(supplierToken) ||
+    !validKey(supplierToken) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
     !quantities.length
   )
@@ -1288,7 +811,10 @@ async function sendRequestEmails(
     .first<Record<string, string | number | null>>();
   if (!requestRow)
     return json(
-      { error: "Kunde, Mitarbeiter oder Artikel konnte nicht verifiziert werden." },
+      {
+        error:
+          "Kunde, Mitarbeiter oder Artikel konnte nicht verifiziert werden.",
+      },
       { status: 404 },
     );
 
@@ -1316,7 +842,11 @@ async function sendRequestEmails(
   const supplierRecipients = Array.from(
     new Set(
       recipientRows
-        .map((row) => String(row.email || "").trim().toLowerCase())
+        .map((row) =>
+          String(row.email || "")
+            .trim()
+            .toLowerCase(),
+        )
         .filter(validEmail),
     ),
   );
@@ -1347,9 +877,13 @@ async function sendRequestEmails(
   const customerRecipients = Array.from(
     new Set(
       [
-        String(requestRow.employee_email || "").trim().toLowerCase(),
+        String(requestRow.employee_email || "")
+          .trim()
+          .toLowerCase(),
         Number(requestRow.mail_to_main)
-          ? String(requestRow.customer_email || "").trim().toLowerCase()
+          ? String(requestRow.customer_email || "")
+              .trim()
+              .toLowerCase()
           : "",
       ].filter(validEmail),
     ),
@@ -1363,7 +897,10 @@ async function sendRequestEmails(
         : supplierRecipients;
   if (!recipients.length)
     return json(
-      { error: "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt." },
+      {
+        error:
+          "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt.",
+      },
       { status: 400 },
     );
 
@@ -1446,13 +983,17 @@ async function sendRequestEmails(
         !fileUrl.pathname.startsWith("/api/files/")
       )
         throw new Error("ungültiger Dateipfad");
-      const key = decodeURIComponent(fileUrl.pathname.slice("/api/files/".length));
+      const key = decodeURIComponent(
+        fileUrl.pathname.slice("/api/files/".length),
+      );
       const object = await env.FILES.get(key);
       if (!object) throw new Error("Datei nicht gefunden");
-      if (object.size > 8_000_000) throw new Error("Datei ist grösser als 8 MB");
+      if (object.size > 8_000_000)
+        throw new Error("Datei ist grösser als 8 MB");
       attachments.push({
         filename: String(body.printFile || "gut-zum-druck"),
-        contentType: object.httpMetadata?.contentType || "application/octet-stream",
+        contentType:
+          object.httpMetadata?.contentType || "application/octet-stream",
         contentBase64: bytesToBase64(
           new Uint8Array(await object.arrayBuffer()),
         ),
@@ -1524,7 +1065,9 @@ async function mailAttachmentFromStoredFile(
     !parsedUrl.pathname.startsWith("/api/files/")
   )
     throw new Error("ungültiger Dateipfad");
-  const key = decodeURIComponent(parsedUrl.pathname.slice("/api/files/".length));
+  const key = decodeURIComponent(
+    parsedUrl.pathname.slice("/api/files/".length),
+  );
   const object = await env.FILES.get(key);
   if (!object) throw new Error("Datei nicht gefunden");
   if (object.size > 8_000_000) throw new Error("Datei ist grösser als 8 MB");
@@ -1544,14 +1087,16 @@ async function sendCollectiveRequestEmails(
 ) {
   if (!sameOriginRequest(request, url, env))
     return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-  await ensureFullSchema(db);
+
   const customerId = Number(body.customerId);
   const employeeId = Number(body.employeeId);
   const projectId = Number(body.projectId);
   const requestNumber = safeMailHeader(String(body.number || ""));
   const supplierToken = safeMailHeader(String(body.supplierToken || ""));
   const deliveryDate = String(body.deliveryDate || "").trim();
-  const note = String(body.note || "").trim().slice(0, 5000);
+  const note = String(body.note || "")
+    .trim()
+    .slice(0, 5000);
   const rawItems = Array.isArray(body.items) ? body.items : [];
   const items = rawItems.slice(0, 30).map((rawItem) => {
     const item = rawItem as Record<string, unknown>;
@@ -1561,7 +1106,9 @@ async function sendCollectiveRequestEmails(
         .map(Number)
         .filter((quantity) => Number.isInteger(quantity) && quantity > 0)
         .slice(0, 5),
-      printFile: String(item.printFile || "").trim().slice(0, 240),
+      printFile: String(item.printFile || "")
+        .trim()
+        .slice(0, 240),
       printFileUrl: String(item.printFileUrl || "").trim(),
     };
   });
@@ -1571,7 +1118,7 @@ async function sendCollectiveRequestEmails(
     !Number.isInteger(projectId) ||
     projectId <= 0 ||
     !/^AF-\d{4}-\d{3,}$/.test(requestNumber) ||
-    !/^SUP-\d{6,}$/.test(supplierToken) ||
+    !validKey(supplierToken) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
     !items.length ||
     items.length !== rawItems.length ||
@@ -1653,7 +1200,11 @@ async function sendCollectiveRequestEmails(
   const supplierRecipients = Array.from(
     new Set(
       recipientRows
-        .map((row) => String(row.email || "").trim().toLowerCase())
+        .map((row) =>
+          String(row.email || "")
+            .trim()
+            .toLowerCase(),
+        )
         .filter(validEmail),
     ),
   );
@@ -1680,9 +1231,13 @@ async function sendCollectiveRequestEmails(
   const customerRecipients = Array.from(
     new Set(
       [
-        String(employee.employee_email || "").trim().toLowerCase(),
+        String(employee.employee_email || "")
+          .trim()
+          .toLowerCase(),
         Number(employee.mail_to_main)
-          ? String(employee.customer_email || "").trim().toLowerCase()
+          ? String(employee.customer_email || "")
+              .trim()
+              .toLowerCase()
           : "",
       ].filter(validEmail),
     ),
@@ -1696,7 +1251,10 @@ async function sendCollectiveRequestEmails(
         : supplierRecipients;
   if (!recipients.length)
     return json(
-      { error: "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt." },
+      {
+        error:
+          "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt.",
+      },
       { status: 400 },
     );
   const rowsById = new Map(
@@ -1707,7 +1265,10 @@ async function sendCollectiveRequestEmails(
     return {
       articleId: item.articleId,
       sku: String(row.sku),
-      article: [String(row.designation_1 || ""), String(row.designation_2 || "")]
+      article: [
+        String(row.designation_1 || ""),
+        String(row.designation_2 || ""),
+      ]
         .filter(Boolean)
         .join(" · "),
       quantity: item.quantities[0],
@@ -1787,7 +1348,9 @@ async function sendCollectiveRequestEmails(
           (attachment.contentBase64.length * 3) / 4,
         );
         if (attachedBytes + estimatedBytes > 9_000_000) {
-          warnings.push("Weitere GzDs wurden wegen der E-Mail-Grösse ausgelassen.");
+          warnings.push(
+            "Weitere GzDs wurden wegen der E-Mail-Grösse ausgelassen.",
+          );
           break;
         }
         attachments.push(attachment);
@@ -1841,20 +1404,26 @@ async function sendCollectiveOfferEmails(
 ) {
   if (!sameOriginRequest(request, url, env))
     return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-  await ensureFullSchema(db);
+
   const requestId = Number(body.requestId);
   const supplierToken = safeMailHeader(String(body.supplierToken || ""));
   const offerNumber = safeMailHeader(String(body.offerNumber || ""));
   const deliveryDate = String(body.deliveryDate || "").trim();
-  const deliveryNote = String(body.deliveryNote || "").trim().slice(0, 3000);
-  const supplierNote = String(body.note || "").trim().slice(0, 5000);
+  const deliveryNote = String(body.deliveryNote || "")
+    .trim()
+    .slice(0, 3000);
+  const supplierNote = String(body.note || "")
+    .trim()
+    .slice(0, 5000);
   const rawItems = Array.isArray(body.items) ? body.items : [];
   const submittedItems = rawItems.map((rawItem) => {
     const item = rawItem as Record<string, unknown>;
     const rawOptions = Array.isArray(item.options) ? item.options : [];
     return {
       articleId: Number(item.articleId),
-      gzd: String(item.gzd || "").trim().slice(0, 240),
+      gzd: String(item.gzd || "")
+        .trim()
+        .slice(0, 240),
       gzdUrl: String(item.gzdUrl || "").trim(),
       options: rawOptions.map((rawOption) => {
         const option = rawOption as Record<string, unknown>;
@@ -1869,7 +1438,7 @@ async function sendCollectiveOfferEmails(
   if (
     !Number.isInteger(requestId) ||
     requestId <= 0 ||
-    !/^SUP-\d{6,}$/.test(supplierToken) ||
+    !validKey(supplierToken) ||
     !/^AN-\d{4}-\d{3,}$/.test(offerNumber) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
     !submittedItems.length ||
@@ -1886,8 +1455,9 @@ async function sendCollectiveOfferEmails(
             option.unitPrice <= 0 ||
             !Number.isFinite(option.supplierTotal) ||
             option.supplierTotal <= 0 ||
-            Math.abs(option.unitPrice * option.quantity - option.supplierTotal) >
-              Math.max(0.02, option.supplierTotal * 0.0001),
+            Math.abs(
+              option.unitPrice * option.quantity - option.supplierTotal,
+            ) > Math.max(0.02, option.supplierTotal * 0.0001),
         ),
     )
   )
@@ -1897,7 +1467,7 @@ async function sendCollectiveOfferEmails(
     );
   const requestRow = await db
     .prepare(
-      "SELECT d.id, d.project_id, d.payload, d.supplier_id, c.name AS customer_name, c.customer_number, c.email AS customer_email, c.markup_percent, e.name AS employee_name, e.email AS employee_email, e.mail_to_main, s.email AS supplier_email FROM documents d JOIN customers c ON c.id = d.customer_id JOIN customer_employees e ON e.id = d.customer_employee_id AND e.customer_id = c.id AND e.active = 1 LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.id = ? AND d.type = 'Anfrage' AND d.status = 'Versendet' AND d.supplier_token = ? LIMIT 1",
+      "SELECT d.id, d.project_id, d.payload, d.supplier_id, c.name AS customer_name, c.customer_number, c.email AS customer_email, c.markup_percent, e.name AS employee_name, e.email AS employee_email, e.mail_to_main, s.email AS supplier_email FROM documents d JOIN customers c ON c.id = d.customer_id JOIN customer_employees e ON e.id = d.customer_employee_id AND e.customer_id = c.id AND e.active = 1 LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.id = ? AND d.type = 'Anfrage' AND d.status = 'Bestätigt' AND d.supplier_token = ? LIMIT 1",
     )
     .bind(requestId, supplierToken)
     .first<Record<string, string | number | null>>();
@@ -1921,7 +1491,9 @@ async function sendCollectiveOfferEmails(
       const submitted = submittedItems.find(
         (item) => item.articleId === requestItem.articleId,
       );
-      const expected = (requestItem.requestedQuantities ?? [requestItem.quantity])
+      const expected = (
+        requestItem.requestedQuantities ?? [requestItem.quantity]
+      )
         .slice()
         .sort((left, right) => left - right);
       const offered = (submitted?.options ?? [])
@@ -1944,9 +1516,13 @@ async function sendCollectiveOfferEmails(
   const customerRecipients = Array.from(
     new Set(
       [
-        String(requestRow.employee_email || "").trim().toLowerCase(),
+        String(requestRow.employee_email || "")
+          .trim()
+          .toLowerCase(),
         Number(requestRow.mail_to_main)
-          ? String(requestRow.customer_email || "").trim().toLowerCase()
+          ? String(requestRow.customer_email || "")
+              .trim()
+              .toLowerCase()
           : "",
       ].filter(validEmail),
     ),
@@ -1971,15 +1547,20 @@ async function sendCollectiveOfferEmails(
   const recipientKind = String(workflow.offer_recipient || "customer");
   const recipients =
     recipientKind === "supplier"
-      ? [String(requestRow.supplier_email || "").trim().toLowerCase()].filter(
-          validEmail,
-        )
+      ? [
+          String(requestRow.supplier_email || "")
+            .trim()
+            .toLowerCase(),
+        ].filter(validEmail)
       : recipientKind === "system"
         ? [String(sender.from_email).trim().toLowerCase()].filter(validEmail)
         : customerRecipients;
   if (!recipients.length)
     return json(
-      { error: "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt." },
+      {
+        error:
+          "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt.",
+      },
       { status: 400 },
     );
   const markupPercent = Number(requestRow.markup_percent || 0);
@@ -2011,7 +1592,9 @@ async function sendCollectiveOfferEmails(
   const subtotal = offerItems.reduce((sum, item) => sum + item.subtotal, 0);
   const markupAmount = (subtotal * markupPercent) / 100;
   const total = subtotal + markupAmount;
-  const projectId = Number(requestRow.project_id || requestPayload.projectId || requestId);
+  const projectId = Number(
+    requestRow.project_id || requestPayload.projectId || requestId,
+  );
   const portalUrl = `${publicAppOrigin(env, url)}/${encodeURIComponent(String(requestRow.customer_number))}`;
   const values = {
     supplier: requestPayload.supplier || "Lieferant",
@@ -2078,7 +1661,9 @@ async function sendCollectiveOfferEmails(
           (attachment.contentBase64.length * 3) / 4,
         );
         if (attachedBytes + estimatedBytes > 9_000_000) {
-          warnings.push("Weitere GzDs wurden wegen der E-Mail-Grösse ausgelassen.");
+          warnings.push(
+            "Weitere GzDs wurden wegen der E-Mail-Grösse ausgelassen.",
+          );
           break;
         }
         attachments.push(attachment);
@@ -2133,13 +1718,16 @@ async function sendOfferEmails(
   if (!sameOriginRequest(request, url, env))
     return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
 
-  await ensureFullSchema(db);
   const requestId = Number(body.requestId);
   const supplierToken = safeMailHeader(String(body.supplierToken || ""));
   const offerNumber = safeMailHeader(String(body.offerNumber || ""));
   const deliveryDate = String(body.deliveryDate || "").trim();
-  const deliveryNote = String(body.deliveryNote || "").trim().slice(0, 3000);
-  const supplierNote = String(body.note || "").trim().slice(0, 5000);
+  const deliveryNote = String(body.deliveryNote || "")
+    .trim()
+    .slice(0, 3000);
+  const supplierNote = String(body.note || "")
+    .trim()
+    .slice(0, 5000);
   const rawOptions = Array.isArray(body.options) ? body.options : [];
   const options = rawOptions.map((option) => {
     const row = option as Record<string, unknown>;
@@ -2152,7 +1740,7 @@ async function sendOfferEmails(
   if (
     !Number.isInteger(requestId) ||
     requestId <= 0 ||
-    !/^SUP-\d{6,}$/.test(supplierToken) ||
+    !validKey(supplierToken) ||
     !/^AN-\d{4}-\d{3,}$/.test(offerNumber) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
     !options.length ||
@@ -2176,7 +1764,7 @@ async function sendOfferEmails(
 
   const requestRow = await db
     .prepare(
-      "SELECT d.id, d.document_number, d.customer_id, d.customer_employee_id, d.project_id, d.supplier_id, d.requested_quantities_json, d.payload, c.name AS customer_name, c.customer_number, c.email AS customer_email, c.markup_percent, e.name AS employee_name, e.email AS employee_email, e.mail_to_main, a.id AS article_id, a.sku, a.designation_1, a.designation_2, s.name AS supplier_name, s.email AS supplier_email FROM documents d JOIN customers c ON c.id = d.customer_id JOIN customer_employees e ON e.id = d.customer_employee_id AND e.customer_id = c.id AND e.active = 1 LEFT JOIN document_lines dl ON dl.document_id = d.id LEFT JOIN articles a ON a.id = dl.article_id LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.id = ? AND d.type = 'Anfrage' AND d.status = 'Versendet' AND d.supplier_token = ? LIMIT 1",
+      "SELECT d.id, d.document_number, d.customer_id, d.customer_employee_id, d.project_id, d.supplier_id, d.requested_quantities_json, d.payload, c.name AS customer_name, c.customer_number, c.email AS customer_email, c.markup_percent, e.name AS employee_name, e.email AS employee_email, e.mail_to_main, a.id AS article_id, a.sku, a.designation_1, a.designation_2, s.name AS supplier_name, s.email AS supplier_email FROM documents d JOIN customers c ON c.id = d.customer_id JOIN customer_employees e ON e.id = d.customer_employee_id AND e.customer_id = c.id AND e.active = 1 LEFT JOIN document_lines dl ON dl.document_id = d.id LEFT JOIN articles a ON a.id = dl.article_id LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.id = ? AND d.type = 'Anfrage' AND d.status = 'Bestätigt' AND d.supplier_token = ? LIMIT 1",
     )
     .bind(requestId, supplierToken)
     .first<Record<string, string | number | null>>();
@@ -2212,16 +1800,23 @@ async function sendOfferEmails(
     )
   )
     return json(
-      { error: "Die angebotenen Staffelmengen stimmen nicht mit der Anfrage überein." },
+      {
+        error:
+          "Die angebotenen Staffelmengen stimmen nicht mit der Anfrage überein.",
+      },
       { status: 400 },
     );
 
   const customerRecipients = Array.from(
     new Set(
       [
-        String(requestRow.employee_email || "").trim().toLowerCase(),
+        String(requestRow.employee_email || "")
+          .trim()
+          .toLowerCase(),
         Number(requestRow.mail_to_main)
-          ? String(requestRow.customer_email || "").trim().toLowerCase()
+          ? String(requestRow.customer_email || "")
+              .trim()
+              .toLowerCase()
           : "",
       ].filter(validEmail),
     ),
@@ -2252,15 +1847,20 @@ async function sendOfferEmails(
   const recipientKind = String(workflow.offer_recipient || "customer");
   const recipients =
     recipientKind === "supplier"
-      ? [String(requestRow.supplier_email || "").trim().toLowerCase()].filter(
-          validEmail,
-        )
+      ? [
+          String(requestRow.supplier_email || "")
+            .trim()
+            .toLowerCase(),
+        ].filter(validEmail)
       : recipientKind === "system"
         ? [String(sender.from_email).trim().toLowerCase()].filter(validEmail)
         : customerRecipients;
   if (!recipients.length)
     return json(
-      { error: "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt." },
+      {
+        error:
+          "Für den gewählten Workflow-Empfänger ist keine gültige E-Mail-Adresse hinterlegt.",
+      },
       { status: 400 },
     );
 
@@ -2275,10 +1875,14 @@ async function sendOfferEmails(
   const subtotal = firstOption.supplierTotal;
   const markupAmount = (subtotal * markupPercent) / 100;
   const total = subtotal + markupAmount;
-  const projectId = Number(requestRow.project_id || requestPayload.projectId || requestId);
+  const projectId = Number(
+    requestRow.project_id || requestPayload.projectId || requestId,
+  );
   const portalUrl = `${publicAppOrigin(env, url)}/${encodeURIComponent(String(requestRow.customer_number))}`;
   const values = {
-    supplier: String(requestRow.supplier_name || requestPayload.supplier || "Lieferant"),
+    supplier: String(
+      requestRow.supplier_name || requestPayload.supplier || "Lieferant",
+    ),
     customer: String(requestRow.customer_name),
     article,
     quantity: firstOption.quantity,
@@ -2299,7 +1903,9 @@ async function sendOfferEmails(
     : `${offerText}\n\nAngebot im Kundenportal öffnen:\n${portalUrl}\nAngebotsnummer: ${offerNumber}`;
   const subject = `Ihr Angebot ${offerNumber} für ${article}`;
 
-  const requestedGzdName = String(body.gzd || "").trim().slice(0, 240);
+  const requestedGzdName = String(body.gzd || "")
+    .trim()
+    .slice(0, 240);
   let requestedGzdUrl = String(body.gzdUrl || "").trim();
   if (requestedGzdName && requestedGzdName === requestPayload.printFile)
     requestedGzdUrl = requestPayload.printFileUrl || requestedGzdUrl;
@@ -2313,7 +1919,9 @@ async function sendOfferEmails(
       date: new Intl.DateTimeFormat("de-CH").format(new Date()),
       customer: String(requestRow.customer_name),
       employee: String(requestRow.employee_name),
-      supplier: String(requestRow.supplier_name || requestPayload.supplier || "Lieferant"),
+      supplier: String(
+        requestRow.supplier_name || requestPayload.supplier || "Lieferant",
+      ),
       projectId,
       article,
       quantity: firstOption.quantity,
@@ -2412,7 +2020,7 @@ async function sendOrderEmail(
 ) {
   if (!sameOriginRequest(request, url, env))
     return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-  await ensureFullSchema(db);
+
   const offerId = Number(body.offerId);
   const orderNumber = safeMailHeader(String(body.orderNumber || ""));
   const quantity = Number(body.quantity);
@@ -2431,7 +2039,7 @@ async function sendOrderEmail(
     );
   const offerRow = await db
     .prepare(
-      "SELECT d.id, d.project_id, d.payload, d.supplier_id, c.name AS customer_name, c.email AS customer_email, e.name AS employee_name, e.email AS employee_email, e.mail_to_main, s.email AS supplier_email FROM documents d JOIN customers c ON c.id = d.customer_id LEFT JOIN customer_employees e ON e.id = d.customer_employee_id LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.id = ? AND d.type = 'Angebot' AND d.status = 'Offen' LIMIT 1",
+      "SELECT d.id, d.project_id, d.payload, d.supplier_id, c.name AS customer_name, c.email AS customer_email, e.name AS employee_name, e.email AS employee_email, e.mail_to_main, s.email AS supplier_email FROM documents d JOIN customers c ON c.id = d.customer_id LEFT JOIN customer_employees e ON e.id = d.customer_employee_id LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.id = ? AND d.type = 'Angebot' AND d.status = 'Bestätigt' LIMIT 1",
     )
     .bind(offerId)
     .first<Record<string, string | number | null>>();
@@ -2462,9 +2070,13 @@ async function sendOrderEmail(
   const customerRecipients = Array.from(
     new Set(
       [
-        String(offerRow.employee_email || "").trim().toLowerCase(),
+        String(offerRow.employee_email || "")
+          .trim()
+          .toLowerCase(),
         Number(offerRow.mail_to_main)
-          ? String(offerRow.customer_email || "").trim().toLowerCase()
+          ? String(offerRow.customer_email || "")
+              .trim()
+              .toLowerCase()
           : "",
       ].filter(validEmail),
     ),
@@ -2474,12 +2086,16 @@ async function sendOrderEmail(
     recipientKind === "customer"
       ? customerRecipients
       : recipientKind === "supplier"
-        ? [String(offerRow.supplier_email || "").trim().toLowerCase()].filter(
-            validEmail,
-          )
-        : [String(sender.from_email || "").trim().toLowerCase()].filter(
-            validEmail,
-          );
+        ? [
+            String(offerRow.supplier_email || "")
+              .trim()
+              .toLowerCase(),
+          ].filter(validEmail)
+        : [
+            String(sender.from_email || "")
+              .trim()
+              .toLowerCase(),
+          ].filter(validEmail);
   if (!recipients.length)
     return json(
       {
@@ -2490,8 +2106,7 @@ async function sendOrderEmail(
     );
   let orderItems: StateDocumentItem[] | undefined;
   let selectedOption:
-    | { quantity: number; unitPrice: number; supplierTotal?: number }
-    | undefined;
+    { quantity: number; unitPrice: number; supplierTotal?: number } | undefined;
   if (offer.items?.length) {
     if (!rawItemQuantities)
       return json(
@@ -2513,11 +2128,14 @@ async function sendOrderEmail(
         { status: 400 },
       );
     orderItems = offer.items.map((item) => {
-      const selectedQuantity = Number(rawItemQuantities[String(item.articleId)]);
+      const selectedQuantity = Number(
+        rawItemQuantities[String(item.articleId)],
+      );
       const option = item.offerOptions!.find(
         (offerOption) => offerOption.quantity === selectedQuantity,
       )!;
-      const subtotal = option.supplierTotal ?? option.quantity * option.unitPrice;
+      const subtotal =
+        option.supplierTotal ?? option.quantity * option.unitPrice;
       return {
         ...item,
         quantity: option.quantity,
@@ -2546,8 +2164,8 @@ async function sendOrderEmail(
   }
   const subtotal = orderItems?.length
     ? orderItems.reduce((sum, item) => sum + item.subtotal, 0)
-    : selectedOption.supplierTotal ??
-      selectedOption.quantity * selectedOption.unitPrice;
+    : (selectedOption.supplierTotal ??
+      selectedOption.quantity * selectedOption.unitPrice);
   const projectId = Number(offerRow.project_id || offer.projectId || offerId);
   const supplierReference = safeMailHeader(
     String(offer.supplierReference || ""),
@@ -2636,7 +2254,7 @@ async function sendOrderEmail(
 }
 
 async function readFullState(db: D1Database) {
-  await ensureFullSchema(db);
+  const revision = (await meta(db, "portal_revision")) ?? "0";
   const directory = await readDirectory(db);
   const initialized = Boolean(
     await db
@@ -2678,7 +2296,7 @@ async function readFullState(db: D1Database) {
       .all<Record<string, number>>(),
     db
       .prepare(
-        "SELECT id, name, email, role, password_hash, active FROM backend_users ORDER BY name",
+        "SELECT id, name, email, role, active FROM backend_users ORDER BY name",
       )
       .all<Record<string, string | number>>(),
     db
@@ -2818,7 +2436,10 @@ async function readFullState(db: D1Database) {
         row.print_file_key == null ? undefined : String(row.print_file_key),
       supplierGzd:
         row.supplier_gzd_key == null ? undefined : String(row.supplier_gzd_key),
-      gzdStatus: row.gzd_status == null ? undefined : String(row.gzd_status),
+      gzdStatus:
+        row.gzd_status == null
+          ? undefined
+          : (String(row.gzd_status) as StateDocument["gzdStatus"]),
       offerOptions:
         optionsByDocument.get(Number(row.id)) ?? payload.offerOptions,
     } as StateDocument;
@@ -2887,6 +2508,7 @@ async function readFullState(db: D1Database) {
     : undefined;
   return {
     initialized,
+    revision,
     ...directory,
     articles,
     documents,
@@ -2895,15 +2517,31 @@ async function readFullState(db: D1Database) {
       name: String(row.name),
       email: String(row.email),
       role: String(row.role),
-      password: String(row.password_hash),
+      password: "",
       active: Boolean(row.active),
     })),
     workflowSettings,
   };
 }
 
+function bumpRevision(db: D1Database) {
+  return db
+    .prepare(
+      "INSERT OR REPLACE INTO app_meta(key,value) VALUES('portal_revision',?)",
+    )
+    .bind(randomKey());
+}
 async function replaceFullState(db: D1Database, state: FullState) {
-  await ensureFullSchema(db);
+  const existing = await db
+    .prepare("SELECT id,customer_id,password_hash FROM customer_employees")
+    .all<Account>();
+  const users = await db
+    .prepare("SELECT id,password_hash FROM backend_users")
+    .all<Account>();
+  if (!state.backendUsers.some((u) => u.active && u.role === "Admin"))
+    throw new Error("Administrator fehlt");
+  const passwordFor = async (p: string | undefined, row?: Account) =>
+    p ? hashPassword(p) : row?.password_hash || "!reset-required";
   const articleColumns = await db
     .prepare("PRAGMA table_info(articles)")
     .all<{ name: string }>();
@@ -2911,6 +2549,14 @@ async function replaceFullState(db: D1Database, state: FullState) {
     (column) => column.name === "name",
   );
   const statements: D1PreparedStatement[] = [];
+  // Fail the entire batch on a concurrent portal write (auth_v2 is a unique key).
+  statements.push(
+    db
+      .prepare(
+        "INSERT INTO app_meta(key,value) SELECT 'auth_v2','conflict' WHERE COALESCE((SELECT value FROM app_meta WHERE key='portal_revision'),'0')<>?",
+      )
+      .bind(state.revision ?? ""),
+  );
   for (const table of [
     "document_attachments",
     "document_offer_options",
@@ -2977,7 +2623,12 @@ async function replaceFullState(db: D1Database, state: FullState) {
             employee.email,
             employee.phone,
             employee.email,
-            employee.password ?? "portal",
+            await passwordFor(
+              employee.password,
+              existing.results.find(
+                (e) => e.id === employee.id && e.customer_id === customer.id,
+              ),
+            ),
             employee.mailToMain ? 1 : 0,
           ),
       );
@@ -3019,24 +2670,22 @@ async function replaceFullState(db: D1Database, state: FullState) {
       ? null
       : (suppliersByName.get(article.supplier) ?? null);
     const articleValues = [
-          article.id,
-          article.sku,
-          ...(hasLegacyArticleName ? [article.name] : []),
-          article.designation1 || article.name,
-          article.designation2 || "",
-          article.customerId &&
-            state.customers.some(
-              (customer) => customer.id === article.customerId,
-            )
-            ? article.customerId
-            : null,
-          supplierId,
-          groupName ? (groupIds.get(groupName) ?? null) : null,
-          article.stock,
-          article.minimum,
-          article.unitPrice,
-          JSON.stringify(article.stockHistory),
-        ];
+      article.id,
+      article.sku,
+      ...(hasLegacyArticleName ? [article.name] : []),
+      article.designation1 || article.name,
+      article.designation2 || "",
+      article.customerId &&
+      state.customers.some((customer) => customer.id === article.customerId)
+        ? article.customerId
+        : null,
+      supplierId,
+      groupName ? (groupIds.get(groupName) ?? null) : null,
+      article.stock,
+      article.minimum,
+      article.unitPrice,
+      JSON.stringify(article.stockHistory),
+    ];
     statements.push(
       db
         .prepare(
@@ -3077,6 +2726,931 @@ async function replaceFullState(db: D1Database, state: FullState) {
           ),
       );
   }
+  appendDocuments(db, statements, state, groupIds);
+  for (const user of state.backendUsers)
+    statements.push(
+      db
+        .prepare(
+          "INSERT INTO backend_users (id, name, email, role, password_hash, active) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(
+          user.id,
+          user.name,
+          user.email,
+          user.role,
+          await passwordFor(
+            user.password,
+            users.results.find((u) => u.id === user.id),
+          ),
+          user.active ? 1 : 0,
+        ),
+    );
+  const workflow = state.workflowSettings;
+  statements.push(
+    db
+      .prepare(
+        "INSERT INTO workflow_settings (id, request_template, offer_template, order_template, confirmation_template, reorder_point_subject, reorder_point_template, request_recipient, offer_recipient, order_recipient, confirmation_recipient, reorder_point_recipient, employee_login_subject, employee_login_template, customer_password_reset_subject, customer_password_reset_template, backend_password_reset_subject, backend_password_reset_template, supplier_offer_subject, offer_email, order_email, attach_request_document, attach_request_gzd, attach_offer_document, attach_offer_gzd, attach_order_document, attach_order_gzd, attach_confirmation_document, attach_confirmation_gzd, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+      )
+      .bind(
+        workflow.requestTemplate,
+        workflow.offerTemplate,
+        workflow.orderTemplate,
+        workflow.confirmationTemplate,
+        workflow.reorderPointSubject ||
+          "Meldebestand erreicht: {sku} · {article}",
+        workflow.reorderPointTemplate ||
+          "Guten Tag {customer},\n\nder Meldebestand für den Artikel {sku} · {article} wurde erreicht.\n\nAktueller Bestand: {stock} Stück\nMeldebestand: {minimum} Stück\n\nBitte prüfen Sie eine Nachbestellung.\n\nFreundliche Grüsse\nPrintcenter",
+        workflow.requestRecipient || "supplier",
+        workflow.offerRecipient || "customer",
+        workflow.orderRecipient || "system",
+        workflow.confirmationRecipient || "customer",
+        workflow.reorderPointRecipient || "customer",
+        workflow.employeeLoginSubject ||
+          "Ihr Zugang zum Printcenter von {company}",
+        workflow.employeeLoginTemplate ||
+          "Guten Tag {salutation} {lastName},\n\nIhr persönlicher Zugang zum Kundenportal von {company} ist eingerichtet.\n\nPortal: {portalUrl}\nLogin: {email}\nPasswort: {password}\n\nBitte bewahren Sie diese Zugangsdaten sicher auf.\n\nFreundliche Grüsse\nPrintcenter",
+        workflow.customerPasswordResetSubject ||
+          "Passwort für Ihr Printcenter-Kundenportal zurücksetzen",
+        workflow.customerPasswordResetTemplate ||
+          "Guten Tag {salutation} {lastName},\n\nüber den folgenden Link können Sie Ihr Passwort für das Kundenportal von {company} neu setzen:\n\n{resetUrl}\n\nDer Link ist {expiresIn} gültig und kann nur einmal verwendet werden. Falls Sie diese Änderung nicht angefordert haben, können Sie diese E-Mail ignorieren.\n\nFreundliche Grüsse\nPrintcenter",
+        workflow.backendPasswordResetSubject ||
+          "Passwort für Printcenter zurücksetzen",
+        workflow.backendPasswordResetTemplate ||
+          "Guten Tag {name},\n\nüber den folgenden Link können Sie Ihr Passwort für das Printcenter-Backend neu setzen:\n\n{resetUrl}\n\nDer Link ist {expiresIn} gültig und kann nur einmal verwendet werden. Falls Sie diese Änderung nicht angefordert haben, können Sie diese E-Mail ignorieren.\n\nFreundliche Grüsse\nPrintcenter",
+        workflow.supplierOfferSubject,
+        workflow.offerEmail,
+        workflow.orderEmail,
+        workflow.attachRequestDocument ? 1 : 0,
+        workflow.attachRequestGzd ? 1 : 0,
+        workflow.attachOfferDocument ? 1 : 0,
+        workflow.attachOfferGzd ? 1 : 0,
+        workflow.attachOrderDocument ? 1 : 0,
+        workflow.attachOrderGzd ? 1 : 0,
+        workflow.attachConfirmationDocument ? 1 : 0,
+        workflow.attachConfirmationGzd ? 1 : 0,
+      ),
+  );
+  statements.push(
+    db.prepare(
+      "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('full_state_seeded', '1')",
+    ),
+  );
+  await db.batch(statements);
+  await db.prepare("PRAGMA optimize").run();
+}
+
+async function databaseHealth(db: D1Database) {
+  const expectedTables = [
+    "customers",
+    "customer_employees",
+    "supplier_groups",
+    "suppliers",
+    "articles",
+    "gzd_templates",
+    "stock_events",
+    "projects",
+    "documents",
+    "document_lines",
+    "document_offer_options",
+    "document_attachments",
+    "backend_users",
+    "workflow_settings",
+    "integration_settings",
+    "email_sender_profiles",
+    "navision_sync_log",
+  ];
+  const tableRows = await db
+    .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+    .all<{ name: string }>();
+  const existing = new Set(tableRows.results.map((row) => row.name));
+  const counts: Record<string, number> = {};
+  for (const table of expectedTables)
+    counts[table] = Number(
+      (
+        await db
+          .prepare(`SELECT COUNT(*) AS count FROM ${table}`)
+          .first<{ count: number }>()
+      )?.count ?? 0,
+    );
+  const foreignKeyViolations = await db
+    .prepare("PRAGMA foreign_key_check")
+    .all<Record<string, string | number>>();
+  const brokenDocumentProjects = await db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM documents d LEFT JOIN projects p ON p.id = d.project_id WHERE d.project_id IS NOT NULL AND p.id IS NULL",
+    )
+    .first<{ count: number }>();
+  const brokenDocumentLines = await db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM document_lines l LEFT JOIN documents d ON d.id = l.document_id WHERE d.id IS NULL",
+    )
+    .first<{ count: number }>();
+  const brokenOfferOptions = await db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM document_offer_options o LEFT JOIN documents d ON d.id = o.document_id WHERE d.id IS NULL",
+    )
+    .first<{ count: number }>();
+  return {
+    ok:
+      expectedTables.every((table) => existing.has(table)) &&
+      foreignKeyViolations.results.length === 0 &&
+      !brokenDocumentProjects?.count &&
+      !brokenDocumentLines?.count &&
+      !brokenOfferOptions?.count,
+    missingTables: expectedTables.filter((table) => !existing.has(table)),
+    foreignKeyViolations: foreignKeyViolations.results,
+    brokenLinks: {
+      documentProjects: Number(brokenDocumentProjects?.count ?? 0),
+      documentLines: Number(brokenDocumentLines?.count ?? 0),
+      offerOptions: Number(brokenOfferOptions?.count ?? 0),
+    },
+    counts,
+  };
+}
+
+async function readIntegrationSettings(db: D1Database) {
+  const row = await db
+    .prepare("SELECT * FROM integration_settings WHERE id = 1")
+    .first<Record<string, string | number>>();
+  return {
+    navisionEndpoint: String(row?.navision_endpoint ?? ""),
+    navisionTenant: String(row?.navision_tenant ?? ""),
+    apiBaseUrl: String(row?.api_base_url ?? ""),
+    apiClientId: String(row?.api_client_id ?? ""),
+    ftpProtocol: String(row?.ftp_protocol ?? "SFTP"),
+    ftpHost: String(row?.ftp_host ?? ""),
+    ftpPort: String(row?.ftp_port ?? "22"),
+    ftpUsername: String(row?.ftp_username ?? ""),
+    ftpDirectory: String(row?.ftp_directory ?? "/printcenter"),
+    sftpPullIntervalMinutes: Number(row?.sftp_pull_interval_minutes ?? 60),
+    sftpCsvEntity: String(row?.sftp_csv_entity ?? "articles"),
+    sftpCsvDelimiter: String(row?.sftp_csv_delimiter ?? ";"),
+    sftpCsvHasHeader: Boolean(row?.sftp_csv_has_header ?? 1),
+    sftpCsvFilePattern: String(row?.sftp_csv_file_pattern ?? "*.csv"),
+    sftpCsvMappings: parseJson<
+      Array<{ csvColumn: string; targetField: string }>
+    >(String(row?.sftp_csv_mapping_json ?? "[]"), []),
+  };
+}
+
+async function purgeStoredFiles(bucket: R2Bucket) {
+  let cursor: string | undefined;
+  let deletedFiles = 0;
+  do {
+    const page = await bucket.list({ cursor });
+    const keys = page.objects.map((object) => object.key);
+    if (keys.length) {
+      await bucket.delete(keys);
+      deletedFiles += keys.length;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return deletedFiles;
+}
+
+async function purgeBusinessData(db: D1Database) {
+  await db.batch([
+    db.prepare("DELETE FROM document_attachments"),
+    db.prepare("DELETE FROM document_offer_options"),
+    db.prepare("DELETE FROM document_lines"),
+    db.prepare("DELETE FROM documents"),
+    db.prepare("DELETE FROM projects"),
+    db.prepare("DELETE FROM gzd_templates"),
+    db.prepare("DELETE FROM stock_events"),
+    db.prepare("DELETE FROM articles"),
+    db.prepare("DELETE FROM customer_accounts"),
+    db.prepare("DELETE FROM customer_employees"),
+    db.prepare("DELETE FROM suppliers"),
+    db.prepare("DELETE FROM supplier_groups"),
+    db.prepare("DELETE FROM customers"),
+    db.prepare("DELETE FROM navision_sync_log"),
+    db.prepare("DELETE FROM app_meta WHERE key LIKE 'portal_preview:%'"),
+    db.prepare(
+      "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('full_state_seeded', '1')",
+    ),
+  ]);
+  await db.prepare("PRAGMA optimize").run();
+}
+
+type Scope = "backend" | "customer" | "supplier" | "preview";
+type Actor = {
+  scope: Scope;
+  id: number;
+  customerId?: number;
+  admin?: boolean;
+  fingerprint: string;
+  expires: number;
+};
+const deny = (status = 403, error = "Zugriff verweigert.") =>
+  json({ error }, { status });
+const encoder = new TextEncoder();
+const hex = (bytes: ArrayBuffer) =>
+  Array.from(new Uint8Array(bytes), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+const digest = async (value: string) =>
+  hex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+const randomKey = () => hex(crypto.getRandomValues(new Uint8Array(32)).buffer);
+const validKey = (s: string) => /^[a-f0-9]{64}$/.test(s);
+const equal = (a: string, b: string) => {
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+async function hashPassword(password: string, salt = randomKey()) {
+  if (password.length < 8 || password.length > 256)
+    throw new Error("Ungültige Passwortlänge");
+  // The Worker caps each WebCrypto PBKDF2 call at 100000 iterations.
+  let material = encoder.encode(password);
+  for (let i = 0; i < 6; i++) {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      material,
+      "PBKDF2",
+      false,
+      ["deriveBits"],
+    );
+    material = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          hash: "SHA-256",
+          salt: encoder.encode(salt + ":" + i),
+          iterations: 100000,
+        },
+        key,
+        256,
+      ),
+    );
+  }
+  return "pc2$" + salt + "$" + hex(material.buffer);
+}
+const passwordFormat = /^pc2\$[a-f0-9]{64}\$[a-f0-9]{64}$/;
+async function verifyPassword(password: string, stored: string) {
+  const valid = passwordFormat.test(stored);
+  const candidate = await hashPassword(
+    password,
+    valid ? stored.split("$")[1] : randomKey(),
+  );
+  return valid && equal(candidate, stored);
+}
+async function meta(db: D1Database, key: string) {
+  return (
+    await db
+      .prepare("SELECT value FROM app_meta WHERE key=?")
+      .bind(key)
+      .first<{ value: string }>()
+  )?.value;
+}
+async function putMeta(db: D1Database, key: string, value: unknown) {
+  await db
+    .prepare("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)")
+    .bind(key, JSON.stringify(value))
+    .run();
+}
+async function limit(
+  db: D1Database,
+  request: Request,
+  action: string,
+  max: number,
+) {
+  const ip = request.headers.get("CF-Connecting-IP") || "shared";
+  const now = Date.now();
+  const key = "limit:" + (await digest(ip + ":" + action));
+  const result = await db
+    .prepare(
+      `INSERT INTO app_meta(key,value) VALUES(?,json_object('until',?,'n',1))
+    ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(value,'$.until')<=? THEN excluded.value
+    ELSE json_set(value,'$.n',json_extract(value,'$.n')+1) END RETURNING value`,
+    )
+    .bind(key, now + 600000, now)
+    .first<{ value: string }>();
+  return !!result && JSON.parse(result.value).n <= max;
+}
+type Account = {
+  id: number;
+  customer_id?: number;
+  email: string;
+  role?: string;
+  password_hash: string;
+};
+async function account(db: D1Database, scope: Scope, id: number) {
+  return db
+    .prepare(
+      scope === "backend"
+        ? "SELECT id,email,role,password_hash FROM backend_users WHERE id=? AND active=1"
+        : "SELECT id,customer_id,email,password_hash FROM customer_employees WHERE id=? AND active=1",
+    )
+    .bind(id)
+    .first<Account>();
+}
+const fingerprint = (row: Account) =>
+  digest(
+    JSON.stringify([row.id, row.customer_id, row.role, row.password_hash]),
+  );
+const cookieName = (scope: Scope) => "pc2_" + scope;
+function cookieKey(req: Request, scope: Scope) {
+  return (
+    (req.headers.get("Cookie") || "")
+      .split(";")
+      .map((s) => s.trim())
+      .find((s) => s.startsWith(cookieName(scope) + "="))
+      ?.split("=")[1] || ""
+  );
+}
+function sessionResponse(
+  req: Request,
+  scope: Scope,
+  token: string,
+  ttl: number,
+  body: unknown,
+) {
+  const secure = new URL(req.url).protocol === "https:" ? "; Secure" : "";
+  return json(body, {
+    headers: {
+      "Cache-Control": "no-store",
+      "Set-Cookie":
+        cookieName(scope) +
+        "=" +
+        token +
+        "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" +
+        ttl +
+        secure,
+    },
+  });
+}
+async function issue(
+  db: D1Database,
+  req: Request,
+  scope: Scope,
+  row: Account,
+  body: unknown = { ok: true },
+) {
+  const ttl = scope === "preview" ? 1800 : scope === "supplier" ? 3600 : 43200;
+  const token = randomKey();
+  const actor: Actor = {
+    scope,
+    id: row.id,
+    customerId: row.customer_id,
+    admin: scope === "backend" && row.role === "Admin",
+    expires: Date.now() + ttl * 1000,
+    fingerprint: await fingerprint(row),
+  };
+  await db
+    .prepare(
+      "DELETE FROM app_meta WHERE CASE WHEN (key LIKE 'session:%' OR key LIKE 'reset:%' OR key LIKE 'limit:%' OR key LIKE 'portal_preview:%') AND json_valid(value) THEN COALESCE(json_extract(value,'$.expires'),json_extract(value,'$.expiresAt'),json_extract(value,'$.until'))<? ELSE 0 END",
+    )
+    .bind(Date.now())
+    .run();
+  await putMeta(db, "session:" + (await digest(token)), actor);
+  return sessionResponse(req, scope, token, ttl, body);
+}
+async function session(db: D1Database, req: Request, scope: Scope) {
+  const key = cookieKey(req, scope);
+  if (!validKey(key)) return null;
+  const a = parseJson<Actor | null>(
+    await meta(db, "session:" + (await digest(key))),
+    null,
+  );
+  if (!a || a.scope !== scope || a.expires <= Date.now()) return null;
+  const row =
+    scope === "supplier"
+      ? await supplierAccount(db, a.id)
+      : await account(db, scope, a.id);
+  if (!row || (await fingerprint(row)) !== a.fingerprint) return null;
+  if (scope === "preview" && !(await session(db, req, "backend"))) return null;
+  return a;
+}
+async function supplierAccount(db: D1Database, id: number) {
+  return db
+    .prepare(
+      "SELECT id,customer_id,supplier_token AS password_hash FROM documents WHERE id=? AND type='Anfrage' AND status='Versendet' AND length(supplier_token)=64",
+    )
+    .bind(id)
+    .first<Account>();
+}
+async function login(
+  db: D1Database,
+  req: Request,
+  env: Env,
+  scope: Scope,
+  body: Record<string, unknown>,
+) {
+  if (!(await limit(db, req, "login", 25)))
+    return deny(429, "Bitte später erneut versuchen.");
+  const email = String(body.email || "").trim();
+  const password = String(body.password || "");
+  if (scope === "supplier") {
+    const token = String(body.token || "");
+    if (!validKey(token)) return deny(401);
+    const row = await db
+      .prepare(
+        "SELECT id,customer_id,supplier_token AS password_hash FROM documents WHERE supplier_token=? AND status='Versendet' AND type='Anfrage'",
+      )
+      .bind(token)
+      .first<Account>();
+    return row ? issue(db, req, scope, row) : deny(401);
+  }
+  if (scope !== "backend" && scope !== "customer") return deny();
+  if (password.length < 8 || password.length > 256 || !validEmail(email))
+    return deny(401);
+  const row =
+    scope === "backend"
+      ? await db
+          .prepare(
+            "SELECT id,email,role,password_hash FROM backend_users WHERE active=1 AND email=? COLLATE NOCASE",
+          )
+          .bind(email)
+          .first<Account>()
+      : await db
+          .prepare(
+            "SELECT e.id,e.customer_id,e.email,e.password_hash FROM customer_employees e JOIN customers c ON c.id=e.customer_id WHERE e.active=1 AND e.email=? COLLATE NOCASE AND c.customer_number=? COLLATE NOCASE",
+          )
+          .bind(email, String(body.customerNumber || "").trim())
+          .first<Account>();
+  const valid = await verifyPassword(password, row?.password_hash || "");
+  if (!row || !valid) return deny(401);
+  return issue(db, req, scope, row);
+}
+async function setup(
+  db: D1Database,
+  req: Request,
+  env: Env,
+  body: Record<string, unknown>,
+) {
+  if (
+    !env.PRINTCENTER_OWNER_EMAIL ||
+    !req.headers.get("oai-authenticated-user-id") ||
+    req.headers.get("oai-authenticated-user-email")?.toLowerCase() !==
+      env.PRINTCENTER_OWNER_EMAIL.toLowerCase()
+  )
+    return deny();
+  await invalidateLegacyCredentials(db);
+  const password = String(body.password || "");
+  if (password.length < 12 || password.length > 256)
+    return deny(400, "Bitte mindestens 12 Zeichen wählen.");
+  const row = await db
+    .prepare(
+      "UPDATE backend_users SET password_hash=? WHERE id=1 AND role='Admin' AND active=1 AND password_hash='!reset-required' RETURNING id,email,role,password_hash",
+    )
+    .bind(await hashPassword(password))
+    .first<Account>();
+  return row
+    ? issue(db, req, "backend", row)
+    : deny(409, "Die Einrichtung ist bereits abgeschlossen.");
+}
+
+async function invalidateLegacyCredentials(db: D1Database) {
+  if (await meta(db, "auth_v2")) return;
+  const guard = " WHERE NOT EXISTS(SELECT 1 FROM app_meta WHERE key='auth_v2')";
+  await db.batch([
+    ...["backend_users", "customer_employees", "customer_accounts"].map(
+      (table) =>
+        db.prepare(
+          "UPDATE " + table + " SET password_hash='!reset-required'" + guard,
+        ),
+    ),
+    db.prepare(
+      "UPDATE documents SET supplier_token=NULL,payload=CASE WHEN json_valid(payload) THEN json_remove(payload,'$.supplierToken') ELSE payload END" +
+        guard,
+    ),
+    db.prepare(
+      "UPDATE workflow_settings SET employee_login_template=replace(employee_login_template,'{password}','{resetUrl}')" +
+        guard,
+    ),
+    db.prepare(
+      "DELETE FROM app_meta" +
+        guard +
+        " AND (key LIKE '%password_reset:%' OR key LIKE 'portal_preview:%')",
+    ),
+    db.prepare(
+      "INSERT OR IGNORE INTO app_meta(key,value) VALUES('auth_v2','1')",
+    ),
+  ]);
+}
+
+function scopedState(
+  state: Awaited<ReturnType<typeof readFullState>>,
+  actor: Actor,
+) {
+  const identity = {
+    scope: actor.scope,
+    id: actor.id,
+    customerId: actor.customerId,
+  };
+  if (actor.scope === "backend")
+    return {
+      ...state,
+      identity,
+      backendUsers: actor.admin
+        ? state.backendUsers
+        : state.backendUsers.filter((u) => u.id === actor.id),
+      workflowSettings: actor.admin ? state.workflowSettings : undefined,
+    };
+  const supplier = actor.scope === "supplier";
+  const customer = state.customers.find((c) => c.id === actor.customerId);
+  const groups = new Map<string, string>();
+  const articles = supplier
+    ? []
+    : state.articles
+        .filter((a) => a.customerId === actor.customerId)
+        .map((a) => {
+          if (!groups.has(a.supplier))
+            groups.set(a.supplier, "Gruppe " + (groups.size + 1));
+          return { ...a, supplier: groups.get(a.supplier)!, unitPrice: 0 };
+        });
+  const documents = state.documents
+    .filter((d) =>
+      supplier
+        ? d.id === actor.id && d.type === "Anfrage" && d.status === "Versendet"
+        : d.employeeId === actor.id &&
+          d.customerId === actor.customerId &&
+          ["Anfrage", "Angebot", "Auftragsbestätigung"].includes(d.type),
+    )
+    .map((d) => {
+      const line = (item: StateDocumentItem | StateDocument) => {
+        const total = d.type === "Anfrage" ? 0 : item.total;
+        return {
+          articleId: item.articleId,
+          article: item.article,
+          quantity: item.quantity,
+          requestedQuantities: item.requestedQuantities,
+          unitPrice: total / (item.quantity || 1),
+          subtotal: total,
+          total,
+          markupAmount: 0,
+          printFile: item.printFile,
+          printFileUrl: item.printFileUrl,
+          supplierGzd: item.supplierGzd,
+          supplierGzdUrl: item.supplierGzdUrl,
+          gzdStatus: item.gzdStatus,
+          offerOptions:
+            d.type !== "Angebot"
+              ? undefined
+              : item.offerOptions?.map((o) => {
+                  const price =
+                    (o.supplierTotal ?? o.unitPrice * o.quantity) *
+                    (1 + d.markupPercent / 100);
+                  return {
+                    quantity: o.quantity,
+                    supplierTotal: price,
+                    unitPrice: price / o.quantity,
+                  };
+                }),
+        };
+      };
+      return {
+        ...line(d),
+        id: d.id,
+        number: d.number,
+        type: d.type,
+        status: d.status,
+        projectId: d.projectId,
+        date: d.date,
+        createdAt: d.createdAt,
+        customerId: supplier ? 0 : d.customerId,
+        employeeId: supplier ? undefined : d.employeeId,
+        customer: supplier ? "" : d.customer,
+        employee: supplier ? "" : d.employee,
+        markupPercent: 0,
+        deliveryDate: d.deliveryDate,
+        supplierDeliveryDate: d.supplierDeliveryDate,
+        supplierDeliveryNote: d.supplierDeliveryNote,
+        supplierNote: d.supplierNote,
+        note: d.note,
+        items: d.items?.map((i) => ({ ...line(i), sku: i.sku })),
+        supplierToken: supplier ? d.supplierToken : undefined,
+      };
+    });
+  return {
+    identity,
+    initialized: true,
+    customers:
+      !customer || supplier
+        ? []
+        : [
+            {
+              id: customer.id,
+              number: customer.number,
+              name: customer.name,
+              employees: customer.employees.filter((e) => e.id === actor.id),
+              markup: 0,
+            },
+          ],
+    articles,
+    documents,
+    backendUsers: [],
+    suppliers: [],
+    groups: [],
+  };
+}
+function canReadFile(state: ReturnType<typeof scopedState>, path: string) {
+  const match = (item: { printFileUrl?: string; supplierGzdUrl?: string }) =>
+    item.printFileUrl === path || item.supplierGzdUrl === path;
+  return (
+    state.articles.some((a) => a.templates.some((t) => t.url === path)) ||
+    state.documents.some((d) => match(d) || d.items?.some(match))
+  );
+}
+async function uploadedBy(
+  env: Env,
+  path: string,
+  actor: Actor,
+  request: Request,
+) {
+  if (!path.startsWith("/api/files/uploads%2F")) return false;
+  const obj = await env.FILES.head(decodeURIComponent(path.slice(11)));
+  return (
+    obj?.customMetadata?.owner ===
+    (await digest(cookieKey(request, actor.scope)))
+  );
+}
+async function consumeReset(
+  db: D1Database,
+  scope: "customer" | "backend",
+  token: string,
+  password: string,
+) {
+  if (password.length < 8 || password.length > 256)
+    return deny(400, "Das Passwort muss 8 bis 256 Zeichen enthalten.");
+  const key = "reset:" + scope + ":" + (await digest(token));
+  const raw = await meta(db, key);
+  const reset = parseJson<{
+    id: number;
+    expiresAt: number;
+    signature: string;
+  } | null>(raw, null);
+  if (!raw || !reset || reset.expiresAt <= Date.now())
+    return deny(400, "Dieser Link ist ungültig oder abgelaufen.");
+  const row = await account(db, scope, reset.id);
+  if (
+    !row ||
+    reset.signature !== (await digest(row.email + (await fingerprint(row))))
+  )
+    return deny();
+  const table = scope === "backend" ? "backend_users" : "customer_employees";
+  const [result] = await db.batch([
+    db
+      .prepare(
+        "UPDATE " +
+          table +
+          " SET password_hash=? WHERE id=? AND active=1 AND password_hash=? AND email=? AND EXISTS (SELECT 1 FROM app_meta WHERE key=? AND value=?)",
+      )
+      .bind(
+        await hashPassword(password),
+        row.id,
+        row.password_hash,
+        row.email,
+        key,
+        raw,
+      ),
+    db.prepare("DELETE FROM app_meta WHERE key=?").bind(key),
+  ]);
+  return result.meta.changes === 1 ? json({ ok: true }) : deny();
+}
+async function storeReset(
+  db: D1Database,
+  scope: "customer" | "backend",
+  id: number,
+  token: string,
+  expiresAt: number,
+) {
+  const row = await account(db, scope, id);
+  if (!row) throw new Error("Zugang inaktiv");
+  const key = "reset:" + scope + ":" + (await digest(token));
+  await db.batch([
+    db
+      .prepare(
+        "DELETE FROM app_meta WHERE key LIKE ? AND CASE WHEN json_valid(value) THEN json_extract(value,'$.id')=? ELSE 0 END",
+      )
+      .bind("reset:" + scope + ":%", id),
+    db
+      .prepare("INSERT INTO app_meta(key,value) VALUES(?,?)")
+      .bind(
+        key,
+        JSON.stringify({
+          id,
+          expiresAt,
+          signature: await digest(row.email + (await fingerprint(row))),
+        }),
+      ),
+  ]);
+  return key;
+}
+
+async function secureApi(request: Request, env: Env, db: D1Database, url: URL) {
+  const path = url.pathname,
+    method = request.method;
+  const post = method === "POST";
+  if (method !== "GET" && !sameOriginRequest(request, url, env)) return deny();
+  if (Number(request.headers.get("Content-Length")) > 16 * 1024 * 1024)
+    return deny(413);
+  const scope = request.headers.get("X-Printcenter") as Scope;
+  if (post && path === "/api/setup") {
+    return setup(db, request, env, await request.json());
+  }
+  if (post && path === "/api/login") {
+    if (!(await meta(db, "auth_v2"))) return deny(401);
+    return login(db, request, env, scope, await request.json());
+  }
+  const reset = path.match(
+    /^\/api\/(customer|backend)-password-resets\/([0-9a-f-]{36})$/,
+  );
+  if (post && reset) {
+    if (!(await limit(db, request, "reset", 20))) return deny(429);
+    return consumeReset(
+      db,
+      reset[1] as "customer" | "backend",
+      reset[2],
+      String((await request.json<{ password: string }>()).password || ""),
+    );
+  }
+  if (
+    method === "GET" &&
+    (path.startsWith("/api/files/") || path.startsWith("/api/stock/"))
+  ) {
+    for (const role of [
+      "customer",
+      "preview",
+      "backend",
+      "supplier",
+    ] as Scope[]) {
+      const user = await session(db, request, role);
+      if (!user) continue;
+      const visible = scopedState(await readFullState(db), user);
+      if (path.startsWith("/api/stock/")) {
+        const article = visible.articles.find(
+          (a) => a.id === Number(path.split("/").pop()),
+        );
+        if (article)
+          return json({
+            articles: [article],
+            customers: visible.customers.map((c) => ({
+              id: c.id,
+              name: c.name,
+            })),
+          });
+        continue;
+      }
+      if (
+        !canReadFile(visible, path) &&
+        !(await uploadedBy(env, path, user, request))
+      )
+        continue;
+      const obj = await env.FILES.get(decodeURIComponent(path.slice(11)));
+      if (!obj) return deny(404);
+      const mime = obj.httpMetadata?.contentType || "";
+      const inline =
+        /^(application\/pdf|image\/(jpeg|png|gif|webp|avif|bmp))$/.test(mime);
+      return new Response(obj.body, {
+        headers: {
+          "Content-Type": inline ? mime : "application/octet-stream",
+          "Content-Disposition": inline ? "inline" : "attachment",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, no-store",
+          "Content-Security-Policy":
+            "sandbox; default-src 'none'; frame-ancestors 'self'",
+        },
+      });
+    }
+    return deny();
+  }
+  if (!["backend", "customer", "preview", "supplier"].includes(scope))
+    return deny(401);
+  if (post && path === "/api/logout") {
+    await db
+      .prepare("DELETE FROM app_meta WHERE key=?")
+      .bind("session:" + (await digest(cookieKey(request, scope))))
+      .run();
+    return sessionResponse(request, scope, "", 0, { ok: true });
+  }
+  const actor = await session(db, request, scope);
+  if (!actor) return deny(401, "Bitte neu anmelden.");
+  if (method === "GET" && path === "/api/state")
+    return json(scopedState(await readFullState(db), actor));
+  if (post && path === "/api/action" && scope !== "backend") {
+    if (!(await limit(db, request, "action:" + actor.scope + actor.id, 80)))
+      return deny(429);
+    return processAction(actor, db, request, url, env, await request.json());
+  }
+  if (post && path === "/api/files") {
+    if (!(await limit(db, request, "upload:" + actor.scope + actor.id, 60)))
+      return deny(429);
+    const bindings = env;
+    const form = await request.formData();
+    const file = form.get("file");
+    if (
+      !(file instanceof File) ||
+      file.size === 0 ||
+      file.size > 8_000_000 ||
+      file.name.length > 240 ||
+      !/\.(pdf|jpg|jpeg|png|gif|webp|avif|bmp|tiff?|heic)$/i.test(file.name)
+    )
+      return json(
+        { error: "Bitte eine gültige Datei auswählen." },
+        { status: 400 },
+      );
+    const safeName =
+      file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+      "datei";
+    const key = `uploads/${crypto.randomUUID()}-${safeName}`;
+    await bindings.FILES.put(key, file.stream(), {
+      httpMetadata: {
+        contentType: file.type || "application/octet-stream",
+        contentDisposition: `attachment; filename="${safeName}"`,
+      },
+      customMetadata: { owner: await digest(cookieKey(request, scope)) },
+    });
+    return json({
+      name: file.name,
+      key,
+      url: `/api/files/${encodeURIComponent(key)}`,
+    });
+  }
+  if (scope === "supplier") return deny();
+  if (
+    post &&
+    (path ===
+      "/api/" +
+        (scope === "backend" ? "backend" : "customer") +
+        "-password-resets" ||
+      (actor.admin && path.endsWith("/send-login")))
+  ) {
+    if (!(await limit(db, request, "resetMail:" + actor.id, 8)))
+      return deny(429);
+    return handleDirectoryApi(request, env, db, url, actor);
+  }
+  if (scope === "customer" || scope === "preview") {
+    if (
+      method !== "PUT" ||
+      path !== "/api/customers/" + actor.customerId + "/employees/" + actor.id
+    )
+      return deny();
+    const data = await request.json<StateEmployee>();
+    if (!validEmail(String(data.email)) || !data.firstName || !data.lastName)
+      return deny(400);
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE customer_employees SET name=?,first_name=?,last_name=?,salutation=?,phone=?,email=?,login=? WHERE id=? AND customer_id=? AND active=1",
+        )
+        .bind(
+          data.firstName + " " + data.lastName,
+          data.firstName,
+          data.lastName,
+          data.salutation || "Divers",
+          data.phone || "",
+          data.email,
+          data.email,
+          actor.id,
+          actor.customerId,
+        ),
+      bumpRevision(db),
+    ]);
+    return json(
+      (await readDirectory(db)).customers
+        .find((c) => c.id === actor.customerId)
+        ?.employees.find((e) => e.id === actor.id),
+    );
+  }
+  if (path === "/api/profile" && method === "PUT") {
+    const { name, email } = await request.json<{
+      name: string;
+      email: string;
+    }>();
+    if (!clean(name) || !validEmail(email)) return deny(400);
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE backend_users SET name=?,email=? WHERE id=? AND active=1",
+        )
+        .bind(clean(name), email, actor.id),
+      bumpRevision(db),
+    ]);
+    return json({ ok: true });
+  }
+  if (!actor.admin && !path.startsWith("/api/portal-previews")) return deny();
+  return handleDirectoryApi(request, env, db, url, actor);
+}
+
+function appendDocuments(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  state: Pick<FullState, "customers" | "suppliers" | "articles" | "documents">,
+  groupIds: Map<string, number>,
+) {
+  const suppliersByName = new Map(
+    state.suppliers.map((supplier) => [supplier.name, supplier.id]),
+  );
+  const validSupplierIds = new Set(
+    state.suppliers.map((supplier) => supplier.id),
+  );
+  const validArticleIds = new Set(state.articles.map((article) => article.id));
+  const validEmployeeIds = new Set(
+    state.customers.flatMap((customer) =>
+      customer.employees.map((employee) => employee.id),
+    ),
+  );
   const projectDocuments = new Map<number, StateDocument[]>();
   for (const document of state.documents) {
     const projectId = document.projectId ?? document.id;
@@ -3105,7 +3679,7 @@ async function replaceFullState(db: D1Database, state: FullState) {
     statements.push(
       db
         .prepare(
-          "INSERT INTO projects (id, title, status, customer_id, customer_employee_id, article_id, supplier_id, supplier_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO projects (id, title, status, customer_id, customer_employee_id, article_id, supplier_id, supplier_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at",
         )
         .bind(
           projectId,
@@ -3280,209 +3854,513 @@ async function replaceFullState(db: D1Database, state: FullState) {
         );
     }
   }
-  for (const user of state.backendUsers)
+}
+
+type InputLine = {
+  articleId: number;
+  quantities?: number[];
+  printFile?: string;
+  printFileUrl?: string;
+  gzd?: string;
+  gzdUrl?: string;
+  options?: StateDocument["offerOptions"];
+};
+type ActionData = InputLine & {
+  items?: InputLine[];
+  minimum: number;
+  documentId: number;
+  status: string;
+  offerId: number;
+  requestId: number;
+  deliveryDate: string;
+  note: string;
+  deliveryNote?: string;
+  supplierReference?: string;
+  quantity: number;
+  itemQuantities?: Record<string, number>;
+};
+const positive = (q: number) => Number.isSafeInteger(q) && q > 0 && q <= 1e9;
+const clean = (v: unknown) =>
+  typeof v === "string" ? v.trim().slice(0, 3000) : "";
+async function processAction(
+  actor: Actor,
+  db: D1Database,
+  req: Request,
+  url: URL,
+  env: Env,
+  { kind, data }: { kind: string; data: ActionData },
+) {
+  const supplier = actor.scope === "supplier";
+  if (!data || supplier !== (kind === "offer")) return deny();
+  const state = await readFullState(db);
+  const customer = state.customers.find((c) => c.id === actor.customerId);
+  const employee = customer?.employees.find((e) => e.id === actor.id);
+  if (!customer || (!supplier && !employee)) return deny();
+  if (kind === "minimum") {
+    if (!Number.isSafeInteger(data.minimum) || data.minimum < 0)
+      return deny(400);
+    if (
+      !state.articles.some(
+        (a) => a.id === data.articleId && a.customerId === actor.customerId,
+      )
+    )
+      return deny();
+    const [result] = await db.batch([
+      db
+        .prepare(
+          "UPDATE articles SET reorder_point=? WHERE id=? AND customer_id=?",
+        )
+        .bind(data.minimum, data.articleId, actor.customerId),
+      bumpRevision(db),
+    ]);
+    return result.meta.changes ? json({ ok: true }) : deny();
+  }
+  const mine = state.documents.filter(
+    (d) => d.customerId === customer.id && d.employeeId === actor.id,
+  );
+  if (kind === "gzd") {
+    const d = mine.find(
+      (d) => d.id === data.documentId && d.type === "Angebot",
+    );
+    if (!d || !["Freigegeben", "In Prüfung", "Abgelehnt"].includes(data.status))
+      return deny();
+    const row = data.articleId
+      ? d.items?.find((i) => i.articleId === data.articleId)
+      : d;
+    if (!row) return deny();
+    row.gzdStatus = data.status as StateDocument["gzdStatus"];
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE documents SET gzd_status=?,payload=? WHERE id=? AND customer_employee_id=?",
+        )
+        .bind(d.gzdStatus ?? null, JSON.stringify(d), d.id, actor.id),
+      bumpRevision(db),
+    ]);
+    return json({ ok: true });
+  }
+  const workflow = state.workflowSettings;
+  if (!workflow) return deny(409, "Bitte zuerst die Vorlagen einrichten.");
+  const statements: D1PreparedStatement[] = [];
+  const created: StateDocument[] = [];
+  const id = state.documents.reduce(
+    (next, d) => Math.max(next, d.id + 1),
+    Date.now(),
+  );
+  const date = new Intl.DateTimeFormat("de-CH", { dateStyle: "medium" }).format(
+    new Date(),
+  );
+  const createdAt = new Date().toISOString();
+  const next =
+    Math.max(
+      112,
+      ...state.documents.map((d) => Number(d.number.split("-").pop()) || 0),
+    ) + 1;
+  const number = (prefix: string, offset = 0) =>
+    prefix + "-" + new Date().getFullYear() + "-" + (next + offset);
+  const claim = (doc: StateDocument) => {
+    statements.push(
+      db
+        .prepare("INSERT INTO app_meta(key,value) VALUES(?,?)")
+        .bind("processed:" + doc.id, createdAt),
+    );
+    statements.push(
+      db
+        .prepare("UPDATE documents SET status='Bestätigt' WHERE id=?")
+        .bind(doc.id),
+    );
+  };
+  const saveFile = async (
+    article: StateArticle,
+    name?: string,
+    path?: string,
+    confirmed?: string,
+  ) => {
+    if (!path) return !name;
+    if (
+      typeof path !== "string" ||
+      !clean(name) ||
+      !path.startsWith("/api/files/")
+    )
+      return false;
+    if (
+      supplier
+        ? path === confirmed
+        : article.templates.some((t) => t.url === path)
+    )
+      return true;
+    if (!(await uploadedBy(env, path, actor, req))) return false;
     statements.push(
       db
         .prepare(
-          "INSERT INTO backend_users (id, name, email, role, password_hash, active) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO gzd_templates (article_id,file_name,object_key,uploaded_at) VALUES(?,?,?,?)",
         )
-        .bind(
-          user.id,
-          user.name,
-          user.email,
-          user.role,
-          user.password,
-          user.active ? 1 : 0,
-        ),
+        .bind(article.id, clean(name), path, createdAt),
     );
-  const workflow = state.workflowSettings;
-  statements.push(
-    db
-      .prepare(
-        "INSERT INTO workflow_settings (id, request_template, offer_template, order_template, confirmation_template, reorder_point_subject, reorder_point_template, request_recipient, offer_recipient, order_recipient, confirmation_recipient, reorder_point_recipient, employee_login_subject, employee_login_template, customer_password_reset_subject, customer_password_reset_template, backend_password_reset_subject, backend_password_reset_template, supplier_offer_subject, offer_email, order_email, attach_request_document, attach_request_gzd, attach_offer_document, attach_offer_gzd, attach_order_document, attach_order_gzd, attach_confirmation_document, attach_confirmation_gzd, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+    return true;
+  };
+  const hasDate =
+    /^\d{4}-\d{2}-\d{2}$/.test(data.deliveryDate) &&
+    Number.isFinite(Date.parse(data.deliveryDate));
+  let mail: () => Promise<Response>;
+  if (kind === "request") {
+    const inputs = data.items ?? [data];
+    if (
+      !hasDate ||
+      !Array.isArray(inputs) ||
+      !inputs.length ||
+      inputs.length > 30 ||
+      new Set(inputs.map((i) => i.articleId)).size !== inputs.length
+    )
+      return deny(400);
+    const items: StateDocumentItem[] = [];
+    let target = "";
+    for (const input of inputs) {
+      const a = state.articles.find(
+        (a) => a.id === input.articleId && a.customerId === customer.id,
+      );
+      const qs = input.quantities;
+      if (
+        !a ||
+        !a.supplier ||
+        a.supplier === "Nicht zugeordnet" ||
+        (target && a.supplier !== target)
       )
-      .bind(
-        workflow.requestTemplate,
-        workflow.offerTemplate,
-        workflow.orderTemplate,
-        workflow.confirmationTemplate,
-        workflow.reorderPointSubject ||
-          "Meldebestand erreicht: {sku} · {article}",
-        workflow.reorderPointTemplate ||
-          "Guten Tag {customer},\n\nder Meldebestand für den Artikel {sku} · {article} wurde erreicht.\n\nAktueller Bestand: {stock} Stück\nMeldebestand: {minimum} Stück\n\nBitte prüfen Sie eine Nachbestellung.\n\nFreundliche Grüsse\nPrintcenter",
-        workflow.requestRecipient || "supplier",
-        workflow.offerRecipient || "customer",
-        workflow.orderRecipient || "system",
-        workflow.confirmationRecipient || "customer",
-        workflow.reorderPointRecipient || "customer",
-        workflow.employeeLoginSubject ||
-          "Ihr Zugang zum Printcenter von {company}",
-        workflow.employeeLoginTemplate ||
-          "Guten Tag {salutation} {lastName},\n\nIhr persönlicher Zugang zum Kundenportal von {company} ist eingerichtet.\n\nPortal: {portalUrl}\nLogin: {email}\nPasswort: {password}\n\nBitte bewahren Sie diese Zugangsdaten sicher auf.\n\nFreundliche Grüsse\nPrintcenter",
-        workflow.customerPasswordResetSubject ||
-          "Passwort für Ihr Printcenter-Kundenportal zurücksetzen",
-        workflow.customerPasswordResetTemplate ||
-          "Guten Tag {salutation} {lastName},\n\nüber den folgenden Link können Sie Ihr Passwort für das Kundenportal von {company} neu setzen:\n\n{resetUrl}\n\nDer Link ist {expiresIn} gültig und kann nur einmal verwendet werden. Falls Sie diese Änderung nicht angefordert haben, können Sie diese E-Mail ignorieren.\n\nFreundliche Grüsse\nPrintcenter",
-        workflow.backendPasswordResetSubject ||
-          "Passwort für Printcenter zurücksetzen",
-        workflow.backendPasswordResetTemplate ||
-          "Guten Tag {name},\n\nüber den folgenden Link können Sie Ihr Passwort für das Printcenter-Backend neu setzen:\n\n{resetUrl}\n\nDer Link ist {expiresIn} gültig und kann nur einmal verwendet werden. Falls Sie diese Änderung nicht angefordert haben, können Sie diese E-Mail ignorieren.\n\nFreundliche Grüsse\nPrintcenter",
-        workflow.supplierOfferSubject,
-        workflow.offerEmail,
-        workflow.orderEmail,
-        workflow.attachRequestDocument ? 1 : 0,
-        workflow.attachRequestGzd ? 1 : 0,
-        workflow.attachOfferDocument ? 1 : 0,
-        workflow.attachOfferGzd ? 1 : 0,
-        workflow.attachOrderDocument ? 1 : 0,
-        workflow.attachOrderGzd ? 1 : 0,
-        workflow.attachConfirmationDocument ? 1 : 0,
-        workflow.attachConfirmationGzd ? 1 : 0,
-      ),
-  );
-  statements.push(
-    db.prepare(
-      "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('full_state_seeded', '1')",
-    ),
-  );
-  await db.batch(statements);
-  await db.prepare("PRAGMA optimize").run();
-}
-
-async function databaseHealth(db: D1Database) {
-  await ensureFullSchema(db);
-  const expectedTables = [
-    "customers",
-    "customer_employees",
-    "supplier_groups",
-    "suppliers",
-    "articles",
-    "gzd_templates",
-    "stock_events",
-    "projects",
-    "documents",
-    "document_lines",
-    "document_offer_options",
-    "document_attachments",
-    "backend_users",
-    "workflow_settings",
-    "integration_settings",
-    "email_sender_profiles",
-    "navision_sync_log",
-  ];
-  const tableRows = await db
-    .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
-    .all<{ name: string }>();
-  const existing = new Set(tableRows.results.map((row) => row.name));
-  const counts: Record<string, number> = {};
-  for (const table of expectedTables)
-    counts[table] = Number(
-      (
-        await db
-          .prepare(`SELECT COUNT(*) AS count FROM ${table}`)
-          .first<{ count: number }>()
-      )?.count ?? 0,
-    );
-  const foreignKeyViolations = await db
-    .prepare("PRAGMA foreign_key_check")
-    .all<Record<string, string | number>>();
-  const brokenDocumentProjects = await db
-    .prepare(
-      "SELECT COUNT(*) AS count FROM documents d LEFT JOIN projects p ON p.id = d.project_id WHERE d.project_id IS NOT NULL AND p.id IS NULL",
-    )
-    .first<{ count: number }>();
-  const brokenDocumentLines = await db
-    .prepare(
-      "SELECT COUNT(*) AS count FROM document_lines l LEFT JOIN documents d ON d.id = l.document_id WHERE d.id IS NULL",
-    )
-    .first<{ count: number }>();
-  const brokenOfferOptions = await db
-    .prepare(
-      "SELECT COUNT(*) AS count FROM document_offer_options o LEFT JOIN documents d ON d.id = o.document_id WHERE d.id IS NULL",
-    )
-    .first<{ count: number }>();
-  return {
-    ok:
-      expectedTables.every((table) => existing.has(table)) &&
-      foreignKeyViolations.results.length === 0 &&
-      !brokenDocumentProjects?.count &&
-      !brokenDocumentLines?.count &&
-      !brokenOfferOptions?.count,
-    missingTables: expectedTables.filter((table) => !existing.has(table)),
-    foreignKeyViolations: foreignKeyViolations.results,
-    brokenLinks: {
-      documentProjects: Number(brokenDocumentProjects?.count ?? 0),
-      documentLines: Number(brokenDocumentLines?.count ?? 0),
-      offerOptions: Number(brokenOfferOptions?.count ?? 0),
-    },
-    counts,
-  };
-}
-
-async function readIntegrationSettings(db: D1Database) {
-  await ensureFullSchema(db);
-  const row = await db
-    .prepare("SELECT * FROM integration_settings WHERE id = 1")
-    .first<Record<string, string | number>>();
-  return {
-    navisionEndpoint: String(row?.navision_endpoint ?? ""),
-    navisionTenant: String(row?.navision_tenant ?? ""),
-    apiBaseUrl: String(row?.api_base_url ?? ""),
-    apiClientId: String(row?.api_client_id ?? ""),
-    ftpProtocol: String(row?.ftp_protocol ?? "SFTP"),
-    ftpHost: String(row?.ftp_host ?? ""),
-    ftpPort: String(row?.ftp_port ?? "22"),
-    ftpUsername: String(row?.ftp_username ?? ""),
-    ftpDirectory: String(row?.ftp_directory ?? "/printcenter"),
-    sftpPullIntervalMinutes: Number(row?.sftp_pull_interval_minutes ?? 60),
-    sftpCsvEntity: String(row?.sftp_csv_entity ?? "articles"),
-    sftpCsvDelimiter: String(row?.sftp_csv_delimiter ?? ";"),
-    sftpCsvHasHeader: Boolean(row?.sftp_csv_has_header ?? 1),
-    sftpCsvFilePattern: String(row?.sftp_csv_file_pattern ?? "*.csv"),
-    sftpCsvMappings: parseJson<
-      Array<{ csvColumn: string; targetField: string }>
-    >(String(row?.sftp_csv_mapping_json ?? "[]"), []),
-  };
-}
-
-async function purgeStoredFiles(bucket: R2Bucket) {
-  let cursor: string | undefined;
-  let deletedFiles = 0;
-  do {
-    const page = await bucket.list({ cursor });
-    const keys = page.objects.map((object) => object.key);
-    if (keys.length) {
-      await bucket.delete(keys);
-      deletedFiles += keys.length;
+        return deny();
+      if (
+        !Array.isArray(qs) ||
+        !qs.length ||
+        qs.length > 5 ||
+        !qs.every(positive) ||
+        new Set(qs).size !== qs.length
+      )
+        return deny(400);
+      if (!(await saveFile(a, input.printFile, input.printFileUrl)))
+        return deny();
+      target = a.supplier;
+      items.push({
+        articleId: a.id,
+        sku: a.sku,
+        article: a.name,
+        requestedQuantities: qs,
+        quantity: qs[0],
+        unitPrice: 0,
+        subtotal: 0,
+        markupAmount: 0,
+        total: 0,
+        printFile: clean(input.printFile) || undefined,
+        printFileUrl: input.printFileUrl,
+      });
     }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  return deletedFiles;
-}
-
-async function purgeBusinessData(db: D1Database) {
-  await ensureFullSchema(db);
-  await db.batch([
-    db.prepare("DELETE FROM document_attachments"),
-    db.prepare("DELETE FROM document_offer_options"),
-    db.prepare("DELETE FROM document_lines"),
-    db.prepare("DELETE FROM documents"),
-    db.prepare("DELETE FROM projects"),
-    db.prepare("DELETE FROM gzd_templates"),
-    db.prepare("DELETE FROM stock_events"),
-    db.prepare("DELETE FROM articles"),
-    db.prepare("DELETE FROM customer_accounts"),
-    db.prepare("DELETE FROM customer_employees"),
-    db.prepare("DELETE FROM suppliers"),
-    db.prepare("DELETE FROM supplier_groups"),
-    db.prepare("DELETE FROM customers"),
-    db.prepare("DELETE FROM navision_sync_log"),
-    db.prepare("DELETE FROM app_meta WHERE key LIKE 'portal_preview:%'"),
-    db.prepare(
-      "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('full_state_seeded', '1')",
-    ),
-  ]);
-  await db.prepare("PRAGMA optimize").run();
+    const first = items[0];
+    const doc: StateDocument = {
+      ...first,
+      id,
+      number: number("AF"),
+      type: "Anfrage",
+      status: "Versendet",
+      projectId: id,
+      customerId: customer.id,
+      customer: customer.name,
+      employeeId: actor.id,
+      employee: employee!.name,
+      supplier: target.replace(/^group:/, "Lieferantengruppe · "),
+      supplierId: state.suppliers.find((s) => s.name === target)?.id,
+      supplierToken: randomKey(),
+      date,
+      createdAt,
+      deliveryDate: data.deliveryDate,
+      note: clean(data.note),
+      markupPercent: customer.markup,
+      attachDocument: workflow.attachRequestDocument,
+      attachGzd: workflow.attachRequestGzd,
+      ...(data.items
+        ? {
+            items,
+            article: "Sammelanfrage · " + items.length + " Artikel",
+            printFile: undefined,
+            printFileUrl: undefined,
+          }
+        : {}),
+    };
+    doc.requestText = doc.documentText = renderEmailTemplate(
+      workflow.requestTemplate,
+      {
+        supplier: doc.supplier!,
+        customer: doc.customer,
+        article: doc.article,
+        quantity: doc.quantity,
+        quantities: first.requestedQuantities!.join(", "),
+        deliveryDate: data.deliveryDate,
+        note: doc.note!,
+        project: doc.number,
+      },
+    );
+    created.push(doc);
+    mail = () =>
+      (data.items ? sendCollectiveRequestEmails : sendRequestEmails)(
+        {
+          ...doc,
+          quantities: first.requestedQuantities,
+          items: items.map((i) => ({
+            ...i,
+            quantities: i.requestedQuantities,
+          })),
+        },
+        req,
+        url,
+        env,
+        db,
+      );
+  } else if (kind === "offer") {
+    const parent = state.documents.find(
+      (d) =>
+        d.id === actor.id &&
+        d.id === data.requestId &&
+        d.type === "Anfrage" &&
+        d.status === "Versendet",
+    );
+    if (!parent || !hasDate) return deny();
+    const lines = parent.items ?? [parent];
+    const inputs = parent.items ? data.items : [data];
+    if (!Array.isArray(inputs) || inputs.length !== lines.length)
+      return deny(400);
+    const items: StateDocumentItem[] = [];
+    for (const line of lines) {
+      const input = parent.items
+        ? inputs.find((i) => i.articleId === line.articleId)
+        : data;
+      const a = state.articles.find(
+        (a) => a.id === line.articleId && a.customerId === customer.id,
+      );
+      const qs = line.requestedQuantities?.length
+        ? line.requestedQuantities
+        : [line.quantity];
+      if (
+        !a ||
+        !input ||
+        !Array.isArray(input.options) ||
+        input.options.length !== qs.length
+      )
+        return deny(400);
+      const options = [];
+      for (const q of qs) {
+        const option = input.options.find((o) => o.quantity === q);
+        if (!option) return deny(400);
+        const total = option.supplierTotal ?? option.unitPrice * q;
+        if (!Number.isFinite(total) || total <= 0 || total > 1e10)
+          return deny(400);
+        options.push({
+          quantity: q,
+          unitPrice: total / q,
+          supplierTotal: total,
+        });
+      }
+      const path =
+        input.gzdUrl ||
+        (input.gzd === line.printFile ? line.printFileUrl : undefined);
+      if (!(await saveFile(a, input.gzd, path, line.printFileUrl)))
+        return deny();
+      const subtotal = options[0].supplierTotal,
+        markupAmount = (subtotal * customer.markup) / 100;
+      items.push({
+        articleId: a.id,
+        article: line.article,
+        sku: a.sku,
+        printFile: line.printFile,
+        printFileUrl: line.printFileUrl,
+        requestedQuantities: qs,
+        quantity: qs[0],
+        unitPrice: subtotal / qs[0],
+        subtotal,
+        markupAmount,
+        total: subtotal + markupAmount,
+        offerOptions: options,
+        supplierGzd: clean(input.gzd) || undefined,
+        supplierGzdUrl: path,
+        gzdStatus: input.gzd ? "In Prüfung" : undefined,
+      });
+    }
+    const subtotal = items.reduce((s, i) => s + i.subtotal, 0),
+      markupAmount = (subtotal * customer.markup) / 100;
+    const offer: StateDocument = {
+      ...parent,
+      ...(parent.items ? { items } : items[0]),
+      id,
+      number: number("AN"),
+      type: "Angebot",
+      status: "Offen",
+      supplierToken: undefined,
+      subtotal,
+      markupAmount,
+      markupPercent: customer.markup,
+      total: subtotal + markupAmount,
+      date,
+      createdAt,
+      supplierDeliveryDate: data.deliveryDate,
+      supplierDeliveryNote: clean(data.deliveryNote),
+      supplierReference: clean(data.supplierReference),
+      supplierNote: clean(data.note),
+      requestText: undefined,
+      documentText: undefined,
+      attachDocument: workflow.attachOfferDocument,
+      attachGzd: workflow.attachOfferGzd,
+    };
+    claim(parent);
+    created.push(offer);
+    const payload = items.map((i) => ({
+      articleId: i.articleId,
+      options: i.offerOptions,
+      gzd: i.supplierGzd,
+      gzdUrl: i.supplierGzdUrl,
+    }));
+    mail = () =>
+      (parent.items ? sendCollectiveOfferEmails : sendOfferEmails)(
+        {
+          ...payload[0],
+          items: payload,
+          requestId: parent.id,
+          supplierToken: parent.supplierToken,
+          offerNumber: offer.number,
+          deliveryDate: data.deliveryDate,
+          deliveryNote: offer.supplierDeliveryNote,
+          note: offer.supplierNote,
+        },
+        req,
+        url,
+        env,
+        db,
+      );
+  } else {
+    const offer = mine.find(
+      (d) =>
+        d.id === data.offerId && d.type === "Angebot" && d.status === "Offen",
+    );
+    if (!offer) return deny();
+    claim(offer);
+    if (kind === "reject") {
+      statements.push(
+        db
+          .prepare(
+            "DELETE FROM documents WHERE project_id=? AND customer_employee_id=? AND type IN ('Anfrage','Angebot')",
+          )
+          .bind(offer.projectId, actor.id),
+      );
+      statements.push(
+        db
+          .prepare(
+            "DELETE FROM projects WHERE id=? AND NOT EXISTS(SELECT 1 FROM documents WHERE project_id=?)",
+          )
+          .bind(offer.projectId, offer.projectId),
+      );
+      statements.push(bumpRevision(db));
+      await db.batch(statements);
+      return json({ ok: true });
+    }
+    if (kind !== "accept") return deny();
+    const selected = [];
+    const itemQuantities: Record<string, number> = {};
+    for (const line of offer.items ?? [offer]) {
+      const quantity = offer.items
+        ? (data.itemQuantities?.[String(line.articleId)] ?? line.quantity)
+        : data.quantity;
+      const option = line.offerOptions?.find((o) => o.quantity === quantity);
+      if (!positive(quantity) || (!option && quantity !== line.quantity))
+        return deny(400);
+      const subtotal = option
+        ? (option.supplierTotal ?? quantity * option.unitPrice)
+        : line.subtotal;
+      const markupAmount = (subtotal * offer.markupPercent) / 100;
+      itemQuantities[String(line.articleId)] = quantity;
+      selected.push({
+        ...line,
+        quantity,
+        unitPrice: subtotal / quantity,
+        subtotal,
+        markupAmount,
+        total: subtotal + markupAmount,
+        offerOptions: undefined,
+        requestedQuantities: undefined,
+      });
+    }
+    const subtotal = selected.reduce((s, i) => s + i.subtotal, 0),
+      markupAmount = (subtotal * offer.markupPercent) / 100;
+    const base = {
+      ...offer,
+      quantity: selected[0].quantity,
+      unitPrice: selected[0].unitPrice,
+      subtotal,
+      offerOptions: undefined,
+      requestedQuantities: undefined,
+      date,
+      createdAt,
+      documentText: undefined,
+      supplierToken: undefined,
+    };
+    const order: StateDocument = {
+      ...base,
+      id,
+      number: number("BE"),
+      type: "Bestellung",
+      status: "Versendet",
+      markupPercent: 0,
+      markupAmount: 0,
+      total: subtotal,
+      items: offer.items
+        ? (selected.map((i) => ({
+            ...i,
+            markupAmount: 0,
+            total: i.subtotal,
+          })) as StateDocumentItem[])
+        : undefined,
+      attachDocument: workflow.attachOrderDocument,
+      attachGzd: workflow.attachOrderGzd,
+    };
+    const confirmation: StateDocument = {
+      ...base,
+      id: id + 1,
+      number: number("AB", 1),
+      type: "Auftragsbestätigung",
+      status: "Bestätigt",
+      markupAmount,
+      total: subtotal + markupAmount,
+      items: offer.items ? (selected as StateDocumentItem[]) : undefined,
+      attachDocument: workflow.attachConfirmationDocument,
+      attachGzd: workflow.attachConfirmationGzd,
+    };
+    created.push(order, confirmation);
+    mail = () =>
+      sendOrderEmail(
+        {
+          offerId: offer.id,
+          orderNumber: order.number,
+          quantity: order.quantity,
+          itemQuantities,
+        },
+        req,
+        url,
+        env,
+        db,
+      );
+  }
+  const groups = await db
+    .prepare("SELECT id,name FROM supplier_groups")
+    .all<{ id: number; name: string }>();
+  appendDocuments(
+    db,
+    statements,
+    { ...state, documents: created },
+    new Map(groups.results.map((g) => [g.name, g.id])),
+  );
+  statements.push(bumpRevision(db));
+  await db.batch(statements);
+  let sent = false;
+  try {
+    sent = (await mail()).ok;
+  } catch {
+    /* Never return SMTP details to portal users. */
+  }
+  return json({ ok: true, number: created[0].number, sent });
 }
 
 async function handleDirectoryApi(
@@ -3490,8 +4368,8 @@ async function handleDirectoryApi(
   env: Env,
   db: D1Database,
   url: URL,
+  actor: Actor,
 ) {
-  await ensureDirectorySchema(db);
   const customerMatch = url.pathname.match(/^\/api\/customers\/(\d+)$/);
   const employeeMatch = url.pathname.match(
     /^\/api\/customers\/(\d+)\/employees(?:\/(\d+))?$/,
@@ -3506,12 +4384,6 @@ async function handleDirectoryApi(
   const portalPreviewMatch = url.pathname.match(
     /^\/api\/portal-previews\/([0-9a-f-]{36})$/i,
   );
-  const backendPasswordResetMatch = url.pathname.match(
-    /^\/api\/backend-password-resets\/([0-9a-f-]{36})$/i,
-  );
-  const customerPasswordResetMatch = url.pathname.match(
-    /^\/api\/customer-password-resets\/([0-9a-f-]{36})$/i,
-  );
   if (url.pathname === "/api/database/health" && request.method === "GET")
     return json(await databaseHealth(db));
   if (url.pathname === "/api/integrations" && request.method === "GET")
@@ -3521,10 +4393,19 @@ async function handleDirectoryApi(
       senders: await readEmailSenders(db),
       productionSecretConfigured: Boolean(env.EMAIL_ENCRYPTION_KEY?.trim()),
     });
-  if (url.pathname === "/api/state" && request.method === "GET")
-    return json(await readFullState(db));
   if (url.pathname === "/api/state" && request.method === "PUT") {
     const state = await request.json<FullState>();
+    if (state.revision !== ((await meta(db, "portal_revision")) ?? "0"))
+      return deny(
+        409,
+        "Neuere Daten vorhanden. Bitte aktualisieren Sie vor dem Speichern.",
+      );
+    if (
+      !state.backendUsers.some(
+        (u) => u.id === actor.id && u.role === "Admin" && u.active,
+      )
+    )
+      return deny();
     await replaceFullState(db, state);
     return json({ ok: true });
   }
@@ -3539,7 +4420,10 @@ async function handleDirectoryApi(
 
   if (url.pathname === "/api/system-data" && request.method === "DELETE") {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
     if (String(body.confirmation || "") !== "ALLE DATEN LÖSCHEN")
       return json(
         { error: "Die Sicherheitsbestätigung ist nicht korrekt." },
@@ -3561,7 +4445,10 @@ async function handleDirectoryApi(
 
   if (url.pathname === "/api/stock-snapshots" && request.method === "POST") {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
     const snapshots = Array.isArray(body.snapshots)
       ? body.snapshots.slice(0, 5000)
       : [];
@@ -3584,7 +4471,9 @@ async function handleDirectoryApi(
     let unchanged = 0;
     for (const rawSnapshot of snapshots) {
       const snapshot = rawSnapshot as Record<string, unknown>;
-      const sku = String(snapshot.sku || "").trim().slice(0, 120);
+      const sku = String(snapshot.sku || "")
+        .trim()
+        .slice(0, 120);
       const stock = Number(snapshot.stock);
       if (!sku || !Number.isFinite(stock) || !Number.isInteger(stock)) continue;
       const article = await db
@@ -3608,10 +4497,9 @@ async function handleDirectoryApi(
         : new Date().toISOString();
       const change = stock - previousStock;
       statements.push(
-        db.prepare("UPDATE articles SET stock = ? WHERE id = ?").bind(
-          stock,
-          article.id,
-        ),
+        db
+          .prepare("UPDATE articles SET stock = ? WHERE id = ?")
+          .bind(stock, article.id),
         db
           .prepare(
             "INSERT INTO stock_events (article_id, occurred_at, change, stock_after, reason) VALUES (?, ?, ?, ?, ?)",
@@ -3624,7 +4512,10 @@ async function handleDirectoryApi(
             String(snapshot.reason || "Bestandsimport über SFTP").slice(0, 240),
           ),
       );
-      if (previousStock > article.reorder_point && stock <= article.reorder_point) {
+      if (
+        previousStock > article.reorder_point &&
+        stock <= article.reorder_point
+      ) {
         reorderPointAlerts.push({
           articleId: article.id,
           sku,
@@ -3659,9 +4550,12 @@ async function handleDirectoryApi(
     request.method === "POST"
   ) {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-    const customerId = Number(body.customerId);
-    const employeeId = Number(body.employeeId);
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
+    const customerId = actor.customerId!,
+      employeeId = actor.id;
     if (
       !Number.isInteger(customerId) ||
       customerId <= 0 ||
@@ -3732,13 +4626,13 @@ async function handleDirectoryApi(
       ).replaceAll("\\n", "\n"),
       values,
     );
-    await db
-      .prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)")
-      .bind(
-        `customer_password_reset:${token}`,
-        JSON.stringify({ customerId, employeeId, expiresAt }),
-      )
-      .run();
+    const resetKey = await storeReset(
+      db,
+      "customer",
+      employeeId,
+      token,
+      expiresAt,
+    );
     try {
       await sendSmtpMessage(
         sender,
@@ -3751,7 +4645,7 @@ async function handleDirectoryApi(
     } catch (error) {
       await db
         .prepare("DELETE FROM app_meta WHERE key = ?")
-        .bind(`customer_password_reset:${token}`)
+        .bind(resetKey)
         .run();
       return json(
         {
@@ -3765,62 +4659,21 @@ async function handleDirectoryApi(
     }
   }
 
-  if (customerPasswordResetMatch && request.method === "POST") {
-    if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-    const password = String(body.password || "");
-    if (password.length < 8)
-      return json(
-        { error: "Das Passwort muss mindestens 8 Zeichen haben." },
-        { status: 400 },
-      );
-    const token = customerPasswordResetMatch[1].toLowerCase();
-    const key = `customer_password_reset:${token}`;
-    const stored = await db
-      .prepare("SELECT value FROM app_meta WHERE key = ? LIMIT 1")
-      .bind(key)
-      .first<{ value: string }>();
-    if (!stored?.value)
-      return json(
-        { error: "Dieser Reset-Link ist ungültig oder wurde bereits verwendet." },
-        { status: 404 },
-      );
-    const reset = parseJson<{
-      customerId: number;
-      employeeId: number;
-      expiresAt: number;
-    }>(stored.value, { customerId: 0, employeeId: 0, expiresAt: 0 });
-    if (reset.expiresAt < Date.now()) {
-      await db.prepare("DELETE FROM app_meta WHERE key = ?").bind(key).run();
-      return json(
-        { error: "Dieser Reset-Link ist abgelaufen. Bitte fordern Sie einen neuen an." },
-        { status: 410 },
-      );
-    }
-    const result = await db
-      .prepare(
-        "UPDATE customer_employees SET password_hash = ? WHERE id = ? AND customer_id = ? AND active = 1",
-      )
-      .bind(password, reset.employeeId, reset.customerId)
-      .run();
-    if (!result.meta.changes)
-      return json(
-        { error: "Der Mitarbeiterzugang wurde nicht gefunden." },
-        { status: 404 },
-      );
-    await db.prepare("DELETE FROM app_meta WHERE key = ?").bind(key).run();
-    return json({ ok: true });
-  }
-
   if (
     url.pathname === "/api/backend-password-resets" &&
     request.method === "POST"
   ) {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-    const userId = Number(body.userId);
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
+    const userId = actor.id;
     if (!Number.isInteger(userId) || userId <= 0)
-      return json({ error: "Der Backend-Zugang ist ungültig." }, { status: 400 });
+      return json(
+        { error: "Der Backend-Zugang ist ungültig." },
+        { status: 400 },
+      );
     const user = await db
       .prepare(
         "SELECT id, name, email FROM backend_users WHERE id = ? AND active = 1 LIMIT 1",
@@ -3873,13 +4726,7 @@ async function handleDirectoryApi(
       ).replaceAll("\\n", "\n"),
       values,
     );
-    await db
-      .prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)")
-      .bind(
-        `backend_password_reset:${token}`,
-        JSON.stringify({ userId: user.id, expiresAt }),
-      )
-      .run();
+    const resetKey = await storeReset(db, "backend", userId, token, expiresAt);
     try {
       await sendSmtpMessage(
         sender,
@@ -3895,7 +4742,7 @@ async function handleDirectoryApi(
     } catch (error) {
       await db
         .prepare("DELETE FROM app_meta WHERE key = ?")
-        .bind(`backend_password_reset:${token}`)
+        .bind(resetKey)
         .run();
       return json(
         {
@@ -3909,55 +4756,12 @@ async function handleDirectoryApi(
     }
   }
 
-  if (backendPasswordResetMatch && request.method === "POST") {
-    if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
-    const password = String(body.password || "");
-    if (password.length < 8)
-      return json(
-        { error: "Das Passwort muss mindestens 8 Zeichen haben." },
-        { status: 400 },
-      );
-    const token = backendPasswordResetMatch[1].toLowerCase();
-    const key = `backend_password_reset:${token}`;
-    const stored = await db
-      .prepare("SELECT value FROM app_meta WHERE key = ? LIMIT 1")
-      .bind(key)
-      .first<{ value: string }>();
-    if (!stored?.value)
-      return json(
-        { error: "Dieser Reset-Link ist ungültig oder wurde bereits verwendet." },
-        { status: 404 },
-      );
-    const reset = parseJson<{ userId: number; expiresAt: number }>(
-      stored.value,
-      { userId: 0, expiresAt: 0 },
-    );
-    if (reset.expiresAt < Date.now()) {
-      await db.prepare("DELETE FROM app_meta WHERE key = ?").bind(key).run();
-      return json(
-        { error: "Dieser Reset-Link ist abgelaufen. Bitte fordern Sie einen neuen an." },
-        { status: 410 },
-      );
-    }
-    const result = await db
-      .prepare(
-        "UPDATE backend_users SET password_hash = ? WHERE id = ? AND active = 1",
-      )
-      .bind(password, reset.userId)
-      .run();
-    if (!result.meta.changes)
-      return json(
-        { error: "Der Backend-Zugang wurde nicht gefunden." },
-        { status: 404 },
-      );
-    await db.prepare("DELETE FROM app_meta WHERE key = ?").bind(key).run();
-    return json({ ok: true });
-  }
-
   if (url.pathname === "/api/portal-previews" && request.method === "POST") {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
     const customerId = Number(body.customerId);
     const employeeId = Number(body.employeeId);
     if (
@@ -3999,13 +4803,15 @@ async function handleDirectoryApi(
     const token = portalPreviewMatch[1].toLowerCase();
     const key = `portal_preview:${token}`;
     const stored = await db
-      .prepare("SELECT value FROM app_meta WHERE key = ? LIMIT 1")
+      .prepare("DELETE FROM app_meta WHERE key=? RETURNING value")
       .bind(key)
       .first<{ value: string }>();
-    await db.prepare("DELETE FROM app_meta WHERE key = ?").bind(key).run();
     if (!stored?.value)
       return json(
-        { error: "Dieser Vorschau-Link ist ungültig oder wurde bereits verwendet." },
+        {
+          error:
+            "Dieser Vorschau-Link ist ungültig oder wurde bereits verwendet.",
+        },
         { status: 404 },
       );
     const preview = parseJson<{
@@ -4018,29 +4824,17 @@ async function handleDirectoryApi(
         { error: "Dieser Vorschau-Link ist abgelaufen." },
         { status: 410 },
       );
-    return json(preview);
+    const row = await account(db, "preview", preview.employeeId);
+    if (!row || row.customer_id !== preview.customerId) return deny();
+    return issue(db, request, "preview", row, preview);
   }
-
-  if (url.pathname === "/api/request-emails" && request.method === "POST")
-    return sendRequestEmails(body, request, url, env, db);
-  if (
-    url.pathname === "/api/collective-request-emails" &&
-    request.method === "POST"
-  )
-    return sendCollectiveRequestEmails(body, request, url, env, db);
-  if (url.pathname === "/api/offer-emails" && request.method === "POST")
-    return sendOfferEmails(body, request, url, env, db);
-  if (
-    url.pathname === "/api/collective-offer-emails" &&
-    request.method === "POST"
-  )
-    return sendCollectiveOfferEmails(body, request, url, env, db);
-  if (url.pathname === "/api/order-emails" && request.method === "POST")
-    return sendOrderEmail(body, request, url, env, db);
 
   if (url.pathname.startsWith("/api/email-senders")) {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
     try {
       if (url.pathname === "/api/email-senders" && request.method === "POST") {
         const profile = validateEmailSenderBody(body);
@@ -4057,7 +4851,9 @@ async function handleDirectoryApi(
           profile.active &&
           (profile.isDefault || Number(count?.count ?? 0) === 0);
         if (makeDefault)
-          await db.prepare("UPDATE email_sender_profiles SET is_default = 0").run();
+          await db
+            .prepare("UPDATE email_sender_profiles SET is_default = 0")
+            .run();
         const result = await db
           .prepare(
             "INSERT INTO email_sender_profiles (label, provider, from_name, from_email, reply_to, smtp_host, smtp_port, security, username, password_ciphertext, active, is_default) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -4083,18 +4879,38 @@ async function handleDirectoryApi(
           .first<EmailSenderRow>();
         return json(row ? publicEmailSender(row) : null, { status: 201 });
       }
-      if (emailSenderMatch && !emailSenderMatch[2] && request.method === "PUT") {
+      if (
+        emailSenderMatch &&
+        !emailSenderMatch[2] &&
+        request.method === "PUT"
+      ) {
         const id = Number(emailSenderMatch[1]);
         const existing = await db
           .prepare("SELECT * FROM email_sender_profiles WHERE id = ?")
           .bind(id)
           .first<EmailSenderRow>();
         if (!existing)
-          return json({ error: "Absenderprofil nicht gefunden." }, { status: 404 });
+          return json(
+            { error: "Absenderprofil nicht gefunden." },
+            { status: 404 },
+          );
         const profile = validateEmailSenderBody(body);
         const password = String(body.password || "");
+        if (
+          !password &&
+          (existing.smtp_host !== profile.smtpHost ||
+            existing.smtp_port !== profile.smtpPort ||
+            existing.security !== profile.security ||
+            existing.username !== profile.username)
+        )
+          return deny(
+            400,
+            "Für geänderte Verbindungsdaten bitte das SMTP-Passwort erneut eingeben.",
+          );
         if (profile.isDefault)
-          await db.prepare("UPDATE email_sender_profiles SET is_default = 0").run();
+          await db
+            .prepare("UPDATE email_sender_profiles SET is_default = 0")
+            .run();
         await db
           .prepare(
             "UPDATE email_sender_profiles SET label = ?, provider = ?, from_name = ?, from_email = ?, reply_to = ?, smtp_host = ?, smtp_port = ?, security = ?, username = ?, password_ciphertext = ?, active = ?, is_default = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -4134,9 +4950,16 @@ async function handleDirectoryApi(
           .first<EmailSenderRow>();
         return json(row ? publicEmailSender(row) : null);
       }
-      if (emailSenderMatch && !emailSenderMatch[2] && request.method === "DELETE") {
+      if (
+        emailSenderMatch &&
+        !emailSenderMatch[2] &&
+        request.method === "DELETE"
+      ) {
         const id = Number(emailSenderMatch[1]);
-        await db.prepare("DELETE FROM email_sender_profiles WHERE id = ?").bind(id).run();
+        await db
+          .prepare("DELETE FROM email_sender_profiles WHERE id = ?")
+          .bind(id)
+          .run();
         const activeDefault = await db
           .prepare(
             "SELECT id FROM email_sender_profiles WHERE active = 1 AND is_default = 1 LIMIT 1",
@@ -4157,7 +4980,10 @@ async function handleDirectoryApi(
           .bind(id)
           .first<EmailSenderRow>();
         if (!profile)
-          return json({ error: "Absenderprofil nicht gefunden." }, { status: 404 });
+          return json(
+            { error: "Absenderprofil nicht gefunden." },
+            { status: 404 },
+          );
         if (!profile.password_ciphertext)
           return json(
             { error: "Für dieses Profil ist kein SMTP-Passwort gespeichert." },
@@ -4174,7 +5000,10 @@ async function handleDirectoryApi(
           )
           .bind(id)
           .run();
-        return json({ ok: true, message: "Die Testmail wurde erfolgreich versendet." });
+        return json({
+          ok: true,
+          message: "Die Testmail wurde erfolgreich versendet.",
+        });
       }
     } catch (error) {
       if (emailSenderMatch?.[2] === "test")
@@ -4185,7 +5014,12 @@ async function handleDirectoryApi(
           .bind(Number(emailSenderMatch[1]))
           .run();
       return json(
-        { error: error instanceof Error ? error.message : "E-Mail-Einstellungen konnten nicht verarbeitet werden." },
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "E-Mail-Einstellungen konnten nicht verarbeitet werden.",
+        },
         { status: 400 },
       );
     }
@@ -4193,12 +5027,15 @@ async function handleDirectoryApi(
 
   if (employeeLoginMailMatch && request.method === "POST") {
     if (!sameOriginRequest(request, url, env))
-      return json({ error: "Diese Anfrage ist nicht erlaubt." }, { status: 403 });
+      return json(
+        { error: "Diese Anfrage ist nicht erlaubt." },
+        { status: 403 },
+      );
     const customerId = Number(employeeLoginMailMatch[1]);
     const employeeId = Number(employeeLoginMailMatch[2]);
     const employee = await db
       .prepare(
-        "SELECT e.name, e.salutation, e.first_name, e.last_name, e.email, e.password_hash, c.name AS company, c.customer_number FROM customer_employees e JOIN customers c ON c.id = e.customer_id WHERE e.id = ? AND e.customer_id = ? AND e.active = 1",
+        "SELECT e.name, e.salutation, e.first_name, e.last_name, e.email, c.name AS company, c.customer_number FROM customer_employees e JOIN customers c ON c.id = e.customer_id WHERE e.id = ? AND e.customer_id = ? AND e.active = 1",
       )
       .bind(employeeId, customerId)
       .first<Record<string, string | number | null>>();
@@ -4229,6 +5066,10 @@ async function handleDirectoryApi(
       employee.salutation && employee.salutation !== "Divers"
         ? String(employee.salutation)
         : "";
+    const token = crypto.randomUUID();
+    const resetUrl =
+      publicAppOrigin(env, url) + "/passwort-zuruecksetzen/" + token;
+    await storeReset(db, "customer", employeeId, token, Date.now() + 1800000);
     const values = {
       company: String(employee.company),
       salutation,
@@ -4236,7 +5077,8 @@ async function handleDirectoryApi(
       lastName: String(employee.last_name ?? ""),
       employee: String(employee.name),
       email: String(employee.email),
-      password: String(employee.password_hash),
+      password: "Bitte über den Einrichtungslink setzen.",
+      resetUrl,
       portalUrl: `${publicAppOrigin(env, url)}/${encodeURIComponent(String(employee.customer_number))}`,
     };
     const subject = renderEmailTemplate(
@@ -4259,7 +5101,11 @@ async function handleDirectoryApi(
         await decryptEmailPassword(env, db, sender.password_ciphertext),
         String(employee.email),
         subject,
-        messageBody,
+        messageBody.includes(resetUrl)
+          ? messageBody
+          : messageBody +
+              "\n\nPasswort setzen (30 Minuten gültig): " +
+              resetUrl,
       );
       return json({ ok: true });
     } catch (error) {
@@ -4276,7 +5122,6 @@ async function handleDirectoryApi(
   }
 
   if (url.pathname === "/api/integrations" && request.method === "PUT") {
-    await ensureFullSchema(db);
     const protocol =
       String(body.ftpProtocol || "SFTP") === "FTP" ? "FTP" : "SFTP";
     const allowedIntervals = new Set([0, 15, 30, 60, 180, 360, 720, 1440]);
@@ -4289,9 +5134,7 @@ async function handleDirectoryApi(
     )
       ? String(body.sftpCsvEntity)
       : "articles";
-    const delimiter = [";", ",", "tab"].includes(
-      String(body.sftpCsvDelimiter),
-    )
+    const delimiter = [";", ",", "tab"].includes(String(body.sftpCsvDelimiter))
       ? String(body.sftpCsvDelimiter)
       : ";";
     const mappings = Array.isArray(body.sftpCsvMappings)
@@ -4300,8 +5143,12 @@ async function handleDirectoryApi(
           .map((mapping) => {
             const item = mapping as Record<string, unknown>;
             return {
-              csvColumn: String(item.csvColumn || "").trim().slice(0, 120),
-              targetField: String(item.targetField || "").trim().slice(0, 120),
+              csvColumn: String(item.csvColumn || "")
+                .trim()
+                .slice(0, 120),
+              targetField: String(item.targetField || "")
+                .trim()
+                .slice(0, 120),
             };
           })
           .filter((mapping) => mapping.csvColumn || mapping.targetField)
@@ -4324,8 +5171,9 @@ async function handleDirectoryApi(
         entity,
         delimiter,
         body.sftpCsvHasHeader === false ? 0 : 1,
-        String(body.sftpCsvFilePattern || "*.csv").trim().slice(0, 160) ||
-          "*.csv",
+        String(body.sftpCsvFilePattern || "*.csv")
+          .trim()
+          .slice(0, 160) || "*.csv",
         JSON.stringify(mappings),
       )
       .run();
@@ -4438,7 +5286,9 @@ async function handleDirectoryApi(
         body.email,
         body.phone,
         body.email,
-        body.password || "portal",
+        body.password
+          ? await hashPassword(String(body.password))
+          : "!reset-required",
         body.mailToMain ? 1 : 0,
       )
       .run();
@@ -4467,7 +5317,7 @@ async function handleDirectoryApi(
           body.email,
           body.phone,
           body.email,
-          body.password,
+          await hashPassword(String(body.password)),
           body.mailToMain ? 1 : 0,
           employeeId,
         )
@@ -4521,14 +5371,7 @@ async function handleDirectoryApi(
       .prepare(
         "INSERT INTO suppliers (supplier_number, name, contact_name, email, phone, group_id) VALUES (?, ?, ?, ?, ?, ?)",
       )
-      .bind(
-        number,
-        body.name,
-        body.contact,
-        body.email,
-        body.phone,
-        groupId,
-      )
+      .bind(number, body.name, body.contact, body.email, body.phone, groupId)
       .run();
     return json(
       (await readDirectory(db)).suppliers.find(
@@ -4646,7 +5489,7 @@ const worker = {
         request,
         {
           fetchAsset: (path) =>
-            env.ASSETS.fetch(new Request(new URL(path, request.url))),
+            bindings.ASSETS.fetch(new Request(new URL(path, request.url))),
           transformImage: async (body, { width, format, quality }) => {
             const result = await bindings.IMAGES.input(body)
               .transform(width > 0 ? { width } : {})
@@ -4656,51 +5499,6 @@ const worker = {
         },
         allowedWidths,
       );
-    }
-
-    if (url.pathname === "/api/files" && request.method === "POST") {
-      if (!bindings?.FILES)
-        return json(
-          { error: "Der Dateispeicher ist nicht verbunden." },
-          { status: 503 },
-        );
-      const form = await request.formData();
-      const file = form.get("file");
-      if (!(file instanceof File) || file.size === 0)
-        return json(
-          { error: "Bitte eine gültige Datei auswählen." },
-          { status: 400 },
-        );
-      const safeName =
-        file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
-        "datei";
-      const key = `uploads/${crypto.randomUUID()}-${safeName}`;
-      await bindings.FILES.put(key, file.stream(), {
-        httpMetadata: {
-          contentType: file.type || "application/octet-stream",
-          contentDisposition: `inline; filename="${safeName}"`,
-        },
-        customMetadata: { originalName: file.name },
-      });
-      return json({
-        name: file.name,
-        key,
-        url: `/api/files/${encodeURIComponent(key)}`,
-      });
-    }
-
-    if (url.pathname.startsWith("/api/files/") && request.method === "GET") {
-      if (!bindings?.FILES)
-        return new Response("Dateispeicher nicht verbunden", { status: 503 });
-      const key = decodeURIComponent(url.pathname.slice("/api/files/".length));
-      const object = await bindings.FILES.get(key);
-      if (!object) return new Response("Datei nicht gefunden", { status: 404 });
-      const headers = new Headers({
-        "Cache-Control": "private, max-age=300",
-        ETag: object.httpEtag,
-      });
-      object.writeHttpMetadata(headers);
-      return new Response(object.body, { headers });
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -4713,9 +5511,8 @@ const worker = {
           { status: 503 },
         );
       try {
-        return await handleDirectoryApi(request, bindings, bindings.DB, url);
-      } catch (error) {
-        console.error(error);
+        return await secureApi(request, bindings, bindings.DB, url);
+      } catch {
         return json(
           { error: "Die Änderung konnte nicht gespeichert werden." },
           { status: 500 },
@@ -4723,7 +5520,18 @@ const worker = {
       }
     }
 
-    return handler.fetch(request, bindings as Env, ctx);
+    const result = await handler.fetch(request, bindings as Env, ctx);
+    if (!result.headers.get("Content-Type")?.includes("text/html"))
+      return result;
+    const headers = new Headers(result.headers);
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set(
+      "Content-Security-Policy",
+      "base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'",
+    );
+    headers.set("Cache-Control", "no-store");
+    return new Response(result.body, { status: result.status, headers });
   },
 };
 

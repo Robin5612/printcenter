@@ -52,48 +52,18 @@ export function StockHistoryView({ articleId }: { articleId: number }) {
 
   useEffect(() => {
     let active = true;
-    void fetch("/api/state", { headers: { "Content-Type": "application/json" } })
+    void fetch("/api/stock/" + articleId)
       .then(async (response) => {
-        if (!response.ok) throw new Error("Daten konnten nicht geladen werden.");
+        if (!response.ok)
+          throw new Error("Daten konnten nicht geladen werden.");
         return (await response.json()) as StockState;
       })
       .then((nextState) => {
         if (!active) return;
-        const article = nextState.articles.find((item) => item.id === articleId);
-        let permitted = false;
-        try {
-          const backendValue = window.localStorage.getItem(
-            "printcenter:backend-session:v1",
-          );
-          if (backendValue) {
-            const { userId } = JSON.parse(backendValue) as { userId?: number };
-            permitted = nextState.backendUsers.some(
-              (user) => user.id === userId && user.active,
-            );
-          }
-          if (!permitted) {
-            const customerValue = window.localStorage.getItem(
-              "printcenter:customer-session:v1",
-            );
-            if (customerValue) {
-              const { customerId, employeeId } = JSON.parse(customerValue) as {
-                customerId?: number;
-                employeeId?: number;
-              };
-              const customer = nextState.customers.find(
-                (item) => item.id === customerId,
-              );
-              permitted = Boolean(
-                article?.customerId === customerId &&
-                  customer?.employees.some(
-                    (employee) => employee.id === employeeId,
-                  ),
-              );
-            }
-          }
-        } catch {
-          permitted = false;
-        }
+        const article = nextState.articles.find(
+          (item) => item.id === articleId,
+        );
+        const permitted = Boolean(article);
         setState(nextState);
         setAuthorized(permitted);
       })
@@ -206,7 +176,11 @@ export function StockHistoryView({ articleId }: { articleId: number }) {
           </div>
         </div>
         {periodValues.length ? (
-          <div className="stock-history-chart" role="img" aria-label="Grafik des Lagerbestands">
+          <div
+            className="stock-history-chart"
+            role="img"
+            aria-label="Grafik des Lagerbestands"
+          >
             {periodValues.map((item) => (
               <div className="stock-chart-column" key={item.key}>
                 <strong>{item.stock}</strong>

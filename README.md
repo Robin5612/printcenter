@@ -12,9 +12,9 @@ Bestellprozess einschließlich Gut-zum-Druck-Dateien ab.
 ## Quick Start
 
 ```bash
-npm install
-npm run dev
-npm run build
+pnpm install --frozen-lockfile
+pnpm run dev
+pnpm run build
 ```
 
 This starter does not use `wrangler.jsonc`.
@@ -89,10 +89,10 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 
 ## Useful Commands
 
-- `npm run dev`: start local development
-- `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+- `pnpm run dev`: start local development
+- `pnpm run build`: verify the vinext build output
+- `pnpm test`: build the starter and verify its rendered loading skeleton
+- `pnpm run db:generate`: generate Drizzle migrations after schema changes
 
 ## Learn More
 
